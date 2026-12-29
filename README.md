@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/personal-mentor.svg" width="100%" alt="Personal Mentor">
+  <img src="docs/assets/Personal-Mentor.gif" width="100%" alt="Personal Mentor">
 </p>
 
 <p align="center">
