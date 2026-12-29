@@ -1,10 +1,3 @@
-"""Local learner evidence and views for Personal Mentor (Python 3, macOS/Linux).
-
-Adapted from DeepTutor's reference validation, objectivity guard and atomic
-metadata writer. Uses local evidence IDs and revisioned patches instead of
-the account, trace and model services. See ../NOTICE.md.
-"""
-
 import argparse
 from datetime import date
 import fcntl
@@ -14,6 +7,8 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+
+import mastery
 
 
 KINDS = {"self", "material", "miss", "assisted", "independent", "feedback"}
@@ -47,7 +42,8 @@ def load(path):
             if group == "facts":
                 validate_fact(key, item)
             else:
-                validate_view(key, item, data["facts"])
+                validate_view(key, item, data["facts"], stored=True)
+    mastery.validate_observations(data["facts"])
     return data
 
 
@@ -64,9 +60,10 @@ def save(path, data):
         Path(tmp).unlink(missing_ok=True)
 
 
-def validate_entry(key, entry, kinds, field):
+def validate_entry(key, entry, kinds, field, optional=()):
     check(re.fullmatch(r"[\w-]{1,64}", key), "Invalid entry ID")
-    check(isinstance(entry, dict) and set(entry) == {"kind", "topic", "text", field},
+    fields = {"kind", "topic", "text", field}
+    check(isinstance(entry, dict) and fields <= entry.keys() <= fields.union(optional),
           f"{key}: expected kind, topic, text, {field}")
     check(entry["kind"] in kinds, f"{key}: unknown kind")
     for name, limit in (("topic", 64), ("text", 240)):
@@ -78,7 +75,7 @@ def validate_entry(key, entry, kinds, field):
 
 
 def validate_fact(key, item):
-    validate_entry(key, item, KINDS, "event")
+    validate_entry(key, item, KINDS, "event", ("performance",))
     check(isinstance(item["event"], str) and
           re.fullmatch(r"(chat|quiz|project|material|feedback):[\w.-]{1,80}", item["event"]),
           f"{key}: invalid event")
@@ -86,29 +83,42 @@ def validate_fact(key, item):
         check(item["kind"] == "material", f"{key}: materials only document reported experience")
     if item["event"].startswith("feedback:"):
         check(item["kind"] == "feedback", f"{key}: feedback is not demonstrated performance")
+    if "performance" in item:
+        mastery.validate_performance(key, item)
 
 
-def validate_view(key, view, facts):
+def validate_view(key, view, facts, stored=False):
     validate_entry(key, view, VIEWS, "refs")
     refs = view["refs"]
     check(isinstance(refs, list) and refs and all(r in facts for r in refs),
           f"{key}: missing or unknown evidence")
     view["refs"] = sorted(set(refs))
     evidence = [facts[r] for r in view["refs"]]
-    events = {f["event"] for f in evidence}
+    # Already stored notes may predate globally scoped task IDs.
+    event_id = (lambda f: f["event"]) if stored else mastery.task
+    events = {event_id(f) for f in evidence}
     check(len(events) >= 2, f"{key}: one event is insufficient")
     kind = view["kind"]
     if kind == "ability":
-        check(all(f["kind"] == "independent" for f in evidence) and
-              len({e.split(':')[0] for e in events}) >= 2,
-              f"{key}: need independent performance in different contexts")
+        check(all(f["kind"] == "independent" for f in evidence),
+              f"{key}: need independent observations")
+        if any("performance" in f for f in evidence):
+            parts = [f.get("performance", {}) for f in evidence]
+            check(len({(p.get("skill"), p.get("action")) for p in parts}) == 1
+                  and len({p["context"] for p in parts}) >= 2
+                  and len({mastery.task(f) for f in evidence}) >= 2,
+                  f"{key}: need one action in different tasks and contexts")
+        else:
+            # Preserve ungraded legacy notes. They never feed the level calculation.
+            check(len({f["event"].split(':')[0] for f in evidence}) >= 2,
+                  f"{key}: corroborate legacy notes with separate tasks and sources")
     elif kind in {"active", "resolved"}:
         misses = [f for f in evidence if f["kind"] == "miss"]
-        errors = {f["event"] for f in misses}
+        errors = {event_id(f) for f in misses}
         check(len(errors) >= 2, f"{key}: need repeated mistakes")
         if kind == "resolved":
             last_error = max(f["date"] for f in misses)
-            check(any(f["kind"] == "independent" and f["event"] not in errors
+            check(any(f["kind"] == "independent" and event_id(f) not in errors
                       and f["date"] >= last_error for f in evidence),
                   f"{key}: need a new independent correction after the mistakes")
     else:
@@ -138,13 +148,16 @@ def apply(data, patch):
     today = date.today().isoformat()
     for key, item in updates.items():
         validate_fact(key, item)
-        if key not in facts or any(facts[key][k] != v for k, v in item.items()):
-            facts[key] = dict(item, date=today)
+        # A correction is not a fresh attempt or a delayed review.
+        facts[key] = dict(item, date=facts.get(key, {}).get("date", today))
     unique = {(v["event"], v["kind"], v["topic"], v["text"]) for v in facts.values()}
     check(len(unique) == len(facts), "Duplicate observation. Reuse the existing ID.")
 
     # A corrected or forgotten observation invalidates all its old conclusions.
     changed = {key for key, old in data["facts"].items() if facts.get(key) != old}
+    unlinked = mastery.unlink(facts, changed, updates)
+    changed.update(unlinked)
+    mastery.validate_observations(facts)
     stale = {key for key, v in views.items() if changed.intersection(v["refs"])}
     for key in stale:
         del views[key]
@@ -152,7 +165,8 @@ def apply(data, patch):
         validate_view(key, item, facts)
         if key not in views or any(views[key][k] != v for k, v in item.items()):
             views[key] = dict(item, date=today)
-    return {"revision": data["revision"], "facts": facts, "views": views}, sorted(stale - judgments.keys())
+    updated = {"revision": data["revision"], "facts": facts, "views": views}
+    return updated, sorted(stale - judgments.keys()), unlinked
 
 
 def select(data, terms, full):
@@ -160,7 +174,9 @@ def select(data, terms, full):
         return data
 
     def matches(key, row):
-        text = " ".join([key, row["topic"], row["text"], row.get("event", "")]).casefold()
+        p = row.get("performance", {})
+        text = " ".join([key, row["topic"], row["text"], row.get("event", ""),
+                         p.get("skill", ""), p.get("context", ""), p.get("action", "")]).casefold()
         return any(t.casefold() in text for t in terms)
 
     facts = data["facts"]
@@ -184,6 +200,12 @@ def run():
     read = commands.add_parser("read", help="Read a summary or look up topics and IDs")
     read.add_argument("terms", nargs="*")
     read.add_argument("--all", action="store_true")
+    progress = commands.add_parser("progress", help="Summarize observed actions and goal coverage")
+    progress.add_argument("skill", help="Exact stable learning skill ID")
+    progress.add_argument("--context", help="Task context of this goal")
+    goals = progress.add_mutually_exclusive_group()
+    goals.add_argument("--target", choices=mastery.TARGETS, help="Project goal")
+    goals.add_argument("--require", nargs="+", choices=mastery.ACTIONS, help="Custom goal actions")
     commands.add_parser("apply", help="Apply a revisioned JSON patch from stdin")
     args = cli.parse_args()
     root = Path(os.environ.get("PERSONAL_MENTOR_HOME", Path.home() / ".personal-mentor"))
@@ -192,17 +214,22 @@ def run():
     check(not path.is_symlink(), "Refusing a symlinked learner file")
     if args.command == "read":
         return select(load(path), args.terms, args.all)
+    if args.command == "progress":
+        return mastery.progress(load(path), args.skill, args.context, args.target, args.require)
     patch = json.load(sys.stdin)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(root, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         data = load(path)
-        updated, invalidated = apply(data, patch)
+        updated, invalidated, unlinked = apply(data, patch)
         if updated != data:
             updated["revision"] += 1
             save(path, updated)
-        return {"revision": updated["revision"], "invalidated": invalidated}
+        result = {"revision": updated["revision"], "invalidated": invalidated}
+        if unlinked:
+            result["unlinked"] = unlinked
+        return result
     finally:
         os.close(fd)
 

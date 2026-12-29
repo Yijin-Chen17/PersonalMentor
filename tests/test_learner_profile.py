@@ -1,6 +1,7 @@
 """Exercise the learner CLI against disposable data, never the user's home."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -17,10 +18,10 @@ def fact(kind, event, text):
 
 
 def view(kind, *refs):
-    return dict(kind=kind, topic="异步", refs=refs, text="用另一组时序核验预测。")
+    return dict(kind=kind, topic="异步", refs=list(refs), text="用另一组时序核验预测。")
 
 
-class LearnerTest(unittest.TestCase):
+class LearnerCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -38,6 +39,8 @@ class LearnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+
+class LearnerTest(LearnerCase):
     def test_empty_read_and_no_evidence(self):
         self.assertEqual(self.cli("read")["revision"], 0)
         self.assertFalse(self.root.exists())
@@ -98,6 +101,188 @@ class LearnerTest(unittest.TestCase):
         self.path.write_text("{", encoding="utf-8")
         self.cli("apply", patch={"revision": 0}, ok=False)
         self.assertEqual(self.path.read_text(), "{")
+
+
+def observed(task, action, context="搜索", kind="independent", source="project",
+             challenge="routine", skill="异步回写", knowledge="procedure", **links):
+    row = fact(kind, f"{source}:{task}", f"{task} 中的 {action} 表现")
+    row["performance"] = dict(skill=skill, action=action, type=knowledge,
+                              context=context, challenge=challenge, **links)
+    return row
+
+
+class ProgressTest(LearnerCase):
+    def progress(self, *args):
+        return self.cli("progress", "异步回写", *args)
+
+    def goal(self, target):
+        return self.progress("--context", "搜索", "--target", target)["goal"]
+
+    def test_same_task_different_contributions(self):
+        self.assertEqual(self.goal("B")["pending"], ["define", "verify", "diagnose", "modify"])
+        self.assertFalse(self.root.exists())
+        facts = {
+            "scope": observed("search", "define", knowledge="design"),
+            "check": observed("search", "verify"),
+            "cause": observed("search", "diagnose", knowledge="concept"),
+            "fix": observed("search", "modify", kind="assisted"),
+            "steering": observed("search", "steer", knowledge="design"),
+        }
+        self.cli("apply", patch={"revision": 0, "facts": facts})
+        self.assertTrue(self.goal("A")["covered"])
+        self.assertEqual(self.goal("B")["pending"], ["modify"])
+        self.assertEqual(self.goal("C")["pending"], ["modify", "build"])
+        actions = self.progress()["actions"]
+        self.assertNotIn("build", actions)
+        self.assertEqual(actions["modify"]["level"], "L1")
+        self.assertEqual(actions["steer"]["level"], "L2")
+        self.assertEqual(actions["modify"]["independent"], [])
+        self.assertEqual(len(self.cli("read", "异步回写")["facts"]), 5)
+        self.cli("apply", patch={"revision": 1, "facts": {
+            "revision": observed("rewrite", "modify"), "own": observed("fresh", "build")}})
+        self.assertTrue(self.goal("C")["covered"])
+        self.assertEqual(self.progress()["revision"], 2)
+
+    def test_transfer_across_projects_and_scope_of_goal(self):
+        facts = {
+            "base": observed("search", "modify"),
+            "file": observed("upload", "modify", "重试", challenge="complex", transfer="base"),
+        }
+        facts["file"]["topic"] = "文件上传"
+        self.cli("apply", patch={"revision": 0, "facts": facts,
+                                 "views": {"cross": view("ability", "base", "file")}})
+        data = self.progress("--context", "重试", "--require", "modify", "verify")
+        report = data["actions"]["modify"]
+        self.assertEqual(report["level"], "L3")
+        self.assertEqual(report["transfer"], ["base", "file"])
+        self.assertEqual(report["retention"], "untested")
+        self.assertEqual(data["goal"]["evidence"], {"modify": ["file"]})
+        self.assertEqual(data["goal"]["pending"], ["verify"])
+        self.assertFalse(data["goal"]["covered"])
+        self.cli("apply", patch={"revision": 1, "facts": {
+            "novel": observed("new", "modify", "批量", challenge="novel", transfer="file")}})
+        self.assertEqual(self.progress()["actions"]["modify"]["level"], "L4")
+        result = self.cli("apply", patch={"revision": 2, "remove": ["file"]})
+        self.assertEqual(result["invalidated"], ["cross"])
+        self.assertEqual(result["unlinked"], ["novel"])
+        self.assertNotIn("transfer", self.cli("read", "--all")["facts"]["novel"]["performance"])
+        self.assertEqual(self.progress()["actions"]["modify"]["level"], "L2")
+
+    def test_channel_change_and_duplicate_or_mismatched_evidence(self):
+        base = observed("same", "modify")
+        for bad in [
+            observed("same", "modify", "上传", source="quiz"),
+            observed("other", "modify", source="chat", transfer="base"),
+            observed("other", "diagnose", "上传", transfer="base"),
+            observed("other", "modify", "上传", skill="不相关", transfer="base"),
+            observed("other", "modify", "上传", transfer="absent"),
+            observed("other", "modify", "上传", kind="assisted", transfer="base"),
+            observed("other", "modify", "上传", knowledge="design"),
+            observed("other", "modify", "上传", retest="base"),
+            observed("other", "modify", "上传", kind="self"),
+            observed("other", "modify", "上传", level="L4"),
+        ]:
+            with self.subTest(fact=bad):
+                self.cli("apply", patch={"revision": 0, "facts": {"base": base, "bad": bad}}, ok=False)
+                self.assertFalse(self.path.exists())
+        facts = {"base": base, "next": observed("next", "modify", source="quiz", challenge="complex")}
+        self.cli("apply", patch={"revision": 0, "facts": facts,
+                                 "views": {"v": view("ability", "base", "next")}}, ok=False)
+        self.cli("apply", patch={"revision": 0, "facts": facts})
+        self.assertEqual(self.progress()["actions"]["modify"]["level"], "L2")
+
+    def test_retest_conflict_correction_and_forgetting(self):
+        self.cli("apply", patch={"revision": 0, "facts": {
+            "x": observed("old", "modify"), "y": observed("other", "modify", "上传",
+                                                            challenge="complex", transfer="x")}})
+        old = self.cli("read", "--all")
+        earlier = (date.today() - timedelta(days=10)).isoformat()
+        for f in old["facts"].values():
+            f["date"] = earlier
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        self.cli("apply", patch={"revision": 1, "facts": {
+            "r": observed("repeat", "modify", kind="miss", retest="x")}})
+        result = self.progress("--context", "搜索", "--require", "modify")
+        self.assertEqual(result["actions"]["modify"]["level"], "L3")
+        self.assertEqual(result["actions"]["modify"]["retention"], "review")
+        self.assertEqual(result["goal"]["recheck"], {"modify": ["r"]})
+        self.assertFalse(result["goal"]["covered"])
+        self.cli("apply", patch={"revision": 2, "facts": {
+            "s": observed("return", "modify", retest="x")}})
+        self.assertEqual(self.progress()["actions"]["modify"]["retention"], "verified")
+        self.assertTrue(self.progress("--context", "搜索", "--require", "modify")["goal"]["covered"])
+        result = self.cli("apply", patch={"revision": 3, "facts": {
+            "x": observed("old", "modify", kind="assisted")}})
+        self.assertEqual(result["unlinked"], ["r", "s", "y"])
+        self.assertEqual(self.cli("read", "--all")["facts"]["x"]["date"], earlier)
+        report = self.progress()["actions"]["modify"]
+        self.assertEqual(report["level"], "L2")
+        self.assertEqual(report["retention"], "untested")
+        self.assertEqual(report["transfer"], [])
+        self.cli("apply", patch={"revision": 4, "remove": ["x", "y", "r", "s"]})
+        self.assertFalse(self.progress()["actions"])
+
+    def test_assisted_retest_is_not_independent_recovery(self):
+        old = observed("start", "diagnose", knowledge="concept", challenge="complex")
+        self.cli("apply", patch={"revision": 0, "facts": {"first": old}})
+        saved = self.cli("read", "--all")
+        saved["facts"]["first"]["date"] = (date.today() - timedelta(days=8)).isoformat()
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        self.cli("apply", patch={"revision": 1, "facts": {
+            "review": observed("probe", "diagnose", kind="assisted", knowledge="concept",
+                               challenge="complex", retest="first"),
+            "easy": observed("simple", "diagnose", knowledge="concept", challenge="basic"),
+        }})
+        report = self.progress("--context", "搜索", "--require", "diagnose")
+        self.assertFalse(report["goal"]["covered"])
+        self.assertEqual(report["goal"]["recheck"], {"diagnose": ["review"]})
+        self.assertEqual(report["actions"]["diagnose"]["retention"], "review")
+        self.assertEqual(report["actions"]["diagnose"]["level"], "L2")
+
+    def test_one_repeated_error_across_channels_is_one_task(self):
+        facts = {"a": fact("miss", "quiz:case", "误判先后顺序"),
+                 "b": fact("miss", "chat:case", "复述同一作答")}
+        self.cli("apply", patch={"revision": 0, "facts": facts,
+                                 "views": {"gap": view("active", "a", "b")}}, ok=False)
+        self.assertFalse(self.path.exists())
+
+    def test_non_project_goal_and_unobserved_skill(self):
+        self.cli("apply", patch={"revision": 0, "facts": {
+            "recall": observed("prompt", "recall", knowledge="memory", challenge="basic"),
+            "idea": observed("why", "explain", kind="miss", knowledge="concept"),
+        }})
+        data = self.progress("--context", "搜索", "--require", "recall", "explain")
+        self.assertEqual(data["actions"]["recall"]["level"], "L1")
+        self.assertIsNone(data["actions"]["explain"]["level"])
+        self.assertEqual(data["goal"]["pending"], ["explain"])
+        self.assertEqual(self.cli("progress", "其他能力")["actions"], {})
+
+    def test_legacy_evidence_is_not_auto_graded(self):
+        legacy = {"a": fact("independent", "quiz:old", "独立答题"),
+                  "b": fact("independent", "project:other", "独立实践")}
+        self.cli("apply", patch={"revision": 0, "facts": legacy,
+                                 "views": {"v": view("ability", "a", "b")}})
+        before = self.path.read_bytes()
+        self.assertFalse(self.cli("progress", "异步")["actions"])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.cli("progress", "异步", "--target", "B", ok=False)
+        self.cli("progress", "异步", "--context", "上传", ok=False)
+
+    def test_linked_legacy_note_survives_upgrade_without_new_transfer_credit(self):
+        self.root.mkdir()
+        first = fact("independent", "quiz:case", "分析时序")
+        second = fact("independent", "chat:case", "解释结果")
+        note = view("ability", "a", "b")
+        for item in (first, second, note):
+            item["date"] = "2025-01-01"
+        state = {"revision": 5, "facts": {"a": first, "b": second}, "views": {"old": note}}
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.cli("read", "--all"), state)
+        self.cli("apply", patch={"revision": 5, "facts": {"new": observed("first", "modify")}})
+        self.assertEqual(self.progress()["actions"]["modify"]["transfer"], [])
+        self.assertEqual(self.cli("read", "--all")["views"]["old"], note)
+        self.cli("apply", patch={"revision": 6, "remove": ["a"]})
+        self.assertEqual(self.cli("read", "--all")["views"], {})
 
 
 if __name__ == "__main__":
