@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Keep learner data out of version control.
+.personal-mentor/
+learner.json
+/.learner-*
+/learning-records/
+/topics/
+/NOTES.md
