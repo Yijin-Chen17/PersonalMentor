@@ -1,0 +1,6 @@
+interface:
+  display_name: "Personal Mentor"
+  short_description: "先用问题引导思考，按需直接讲解，跨项目延续学习记录和主题课程"
+  default_prompt: "用 $personal-mentor 陪我学习或做项目，先了解我的目标和已有思路。"
+policy:
+  allow_implicit_invocation: false
