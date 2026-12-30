@@ -34,6 +34,8 @@
 >
 > **导师**　对。外层的 `* 3` 让三行都指向了同一个列表。要让每行都独立，你会把创建列表的那一步放在哪里？
 
+知道三行共享同一个列表，却写不出初始化代码时，导师会带你试写一行。若你还在想为什么三行会一起变，导师会先用一个小例子帮你看清它们指向哪里。
+
 想自己试，就说「再给一点提示」。赶时间，也可以随时说「直接给我修好的代码，顺便解释原因」。
 
 ## 快速开始
@@ -143,7 +145,7 @@ python3 "$updater" update --confirm vX.Y.Z
 
 ## 参与开发
 
-- [对话规则](skills/personal-mentor/SKILL.md) · [Codex 配置](skills/personal-mentor/agents/openai.yaml)
+- [对话规则](skills/personal-mentor/SKILL.md) · [教学决策表](skills/personal-mentor/references/teaching-decisions.md) · [Codex 配置](skills/personal-mentor/agents/openai.yaml)
 - [项目指导](skills/personal-mentor/references/project-mentoring.md) · [课程设计](skills/personal-mentor/references/lesson-design.md) · [学习者画像](skills/personal-mentor/references/learner-profile.md)
 - [能力与目标](skills/personal-mentor/references/mastery.md) · [画像脚本](skills/personal-mentor/scripts/learner_profile.py) · [测试用例](tests/)
 - [更新指南](skills/personal-mentor/references/updates.md) · [升级脚本](skills/personal-mentor/scripts/updater.py)
