@@ -1,18 +1,18 @@
 import argparse
-from contextlib import contextmanager
 from datetime import date
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 
 sys.dont_write_bytecode = True
 
 import mastery
 import teaching
+import profile_format as fmt
+import storage
+from storage import check, outside_skill as check_data_dir
 
 
 KINDS = {"self", "material", "miss", "assisted", "independent", "feedback"}
@@ -23,20 +23,11 @@ ABSOLUTES = re.compile(
 )
 
 
-def check(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
 def load(path):
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {"revision": 0, "facts": {}, "views": {}}
-    check(isinstance(data, dict) and set(data) == {"revision", "facts", "views"}
-          and type(data["revision"]) is int
-          and all(isinstance(data[k], dict) for k in ("facts", "views")),
-          "Unexpected learner file format")
+    return validate(fmt.unpack(fmt.current(path.parent))[0])
+
+
+def validate(data):
     for group in ("facts", "views"):
         for key, row in data[group].items():
             check(isinstance(row, dict) and isinstance(row.get("date"), str),
@@ -50,19 +41,6 @@ def load(path):
     mastery.validate_observations(data["facts"])
     teaching.validate_links(data["facts"])
     return data
-
-
-def save(path, data):
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".learner-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            json.dump(data, out, ensure_ascii=False, indent=2)
-            out.write("\n")
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
 
 
 def validate_entry(key, entry, kinds, field, optional=()):
@@ -214,12 +192,6 @@ def select(data, terms, full):
             "views": views}
 
 
-def check_data_dir(directory):
-    resolved = directory.resolve()
-    check(not any((p / "SKILL.md").exists() for p in (resolved, *resolved.parents)),
-          "Keep learning data outside Skill directories")
-
-
 def data_root():
     root = Path(os.environ.get("PERSONAL_MENTOR_HOME", Path.home() / ".personal-mentor"))
     check(root.is_absolute(), "PERSONAL_MENTOR_HOME must be absolute")
@@ -228,15 +200,50 @@ def data_root():
     return root
 
 
-@contextmanager
-def write_lock(root):
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(root, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+def sanitize(files, remove, withdraw, removed):
+    """Remove forgotten entries and dependent inferences from historical snapshots."""
+    data, meta, _ = fmt.unpack(files)
+    validate(data)
+    patch = dict(revision=data["revision"],
+                 remove=sorted(set(remove) & (data["facts"].keys() | data["views"].keys())),
+                 withdraw=[k for k in withdraw if "teaching" in data["facts"].get(k, {})])
+    clean, _, _ = apply(data, patch)
+    files.update(fmt.pack(clean, meta, removed))
+
+
+def persist(root, changes, *, updated=None, remove=(), withdraw=(), reason="before-write", scrub=None):
+    original = fmt.current(root)
+    old, meta, _ = fmt.unpack(original)
+    validate(old)
+    data = updated if updated is not None else old
+    fmt.protect(meta, old, data)
+    removed = {fmt.marker(k) for k in remove}
+    removed.update(fmt.source(old["facts"][k]) for k in remove if k in old["facts"])
+    if remove or withdraw:
+        def scrub(files):
+            sanitize(files, remove, withdraw, removed)
+    if original and not meta:
+        reason = "migration"
+    changes.update(fmt.pack(data, meta, removed))
+    def verify():
+        check(load(root / storage.CORE) == data, "Profile round-trip failed")
+    storage.commit(root, changes, reason, scrub=scrub, validate=verify)
+
+
+def append_only(data, patch):
+    """Opt-in rebase for independent observations, never edits or linked evidence."""
+    check(isinstance(patch, dict) and set(patch) == {"revision", "facts"}
+          and type(patch["revision"]) is int and 0 <= patch["revision"] <= data["revision"]
+          and isinstance(patch["facts"], dict) and patch["facts"], "Expected an append-only patch")
+    for key, item in patch["facts"].items():
+        validate_fact(key, item)
+        check(item["kind"] in ("independent", "assisted", "miss", "feedback")
+              and not set(item.get("performance", {})).intersection(mastery.LINKS)
+              and "result" not in item.get("teaching", {}), "Linked or personal changes need a fresh revision")
+        if key in data["facts"]:
+            old = data["facts"][key]
+            check(dict(item, date=old["date"]) == old, f"Revision conflict for {key}")
+    return dict(patch, revision=data["revision"])
 
 
 def run():
@@ -257,24 +264,29 @@ def run():
     reflect.add_argument("--type", choices=mastery.TYPES)
     reflect.add_argument("--stage", nargs="+", metavar="TASK", help="Task IDs without channel prefixes")
     reflect.add_argument("--all", action="store_true", help="Include tentative and shadowed methods")
-    commands.add_parser("apply", help="Apply a revisioned JSON patch from stdin")
+    write = commands.add_parser("apply", help="Apply a revisioned JSON patch from stdin")
+    write.add_argument("--append", action="store_true", help="Rebase only disjoint new observations")
     args = cli.parse_args()
     root = data_root()
     path = root / "learner.json"
-    if args.command == "read":
-        return select(load(path), args.terms, args.all)
-    if args.command == "progress":
-        return mastery.progress(load(path), args.skill, args.context, args.target, args.require)
-    if args.command == "reflect":
-        return teaching.reflect(load(path), args.domain, args.situation, args.type,
-                                args.stage or (), args.all)
-    patch = json.load(sys.stdin)
-    with write_lock(root):
+    if args.command != "apply":
+        with storage.lock(root):
+            data = load(path)
+        if args.command == "read":
+            return select(data, args.terms, args.all)
+        if args.command == "progress":
+            return mastery.progress(data, args.skill, args.context, args.target, args.require)
+        return teaching.reflect(data, args.domain, args.situation, args.type, args.stage or (), args.all)
+    patch = storage.decode(sys.stdin.read())
+    with storage.lock(root, write=True):
         data = load(path)
+        if args.append:
+            patch = append_only(data, patch)
         updated, invalidated, unlinked = apply(data, patch)
         if updated != data:
             updated["revision"] += 1
-            save(path, updated)
+            persist(root, {}, updated=updated, remove=patch.get("remove", ()),
+                    withdraw=patch.get("withdraw", ()))
         result = {"revision": updated["revision"], "invalidated": invalidated}
         if unlinked:
             result["unlinked"] = unlinked
@@ -284,5 +296,5 @@ def run():
 if __name__ == "__main__":
     try:
         print(json.dumps(run(), ensure_ascii=False))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, storage.sqlite3.Error) as exc:
         sys.exit(f"learner: {exc}")

@@ -11,3 +11,5 @@ learner.json
 /learning-records/
 /topics/
 /NOTES.md
+/profile-meta.json
+/backups/history.sqlite3*

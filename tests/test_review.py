@@ -133,7 +133,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.items(*AUTO)[0]["anchor"], "origin")
         self.assertEqual(self.path.read_bytes(), original)
 
-    def test_real_retest_advances_both_reports_without_extra_storage(self):
+    def test_real_retest_advances_both_reports_without_separate_review_queue(self):
         self.add("first", 5)
         new = dict(self.facts["first"], event="quiz:again", text="独立修改了另一个重试判断。",
                    performance=dict(self.facts["first"]["performance"], retest="first"))
@@ -141,7 +141,9 @@ class ReviewTest(unittest.TestCase):
         self.cli("apply", patch=dict(revision=1, facts={"again": new}))
         self.assertEqual(self.cli("progress", "异步")["actions"]["modify"]["retention"], "verified")
         self.assertEqual(self.items("--all")[0]["due"], ago(-7))
-        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.assertEqual({p.name for p in self.root.iterdir()},
+                         {"learner.json", "profile-meta.json", "backups"})
+        self.assertEqual({p.name for p in (self.root / "backups").iterdir()}, {"history.sqlite3"})
 
     def test_scope_priority_exclusions_and_limits(self):
         self.add("old", 99, action="verify")

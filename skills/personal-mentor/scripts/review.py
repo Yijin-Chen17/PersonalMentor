@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 
 import learner_profile as profile
 import mastery
+import storage
 
 
 # Adapted from DeepTutor's INTERVAL_SEQUENCES (514d192). Observations have
@@ -152,7 +153,9 @@ def run():
         cli.error("--auto needs --skill, --context and either --target or --require")
     if args.context and not args.skill:
         cli.error("--context needs --skill")
-    data = profile.load(profile.data_root() / "learner.json")
+    root = profile.data_root()
+    with storage.lock(root):
+        data = profile.load(root / "learner.json")
     return select(data, date.today(), skill=args.skill, context=args.context, actions=actions,
                   exclude=args.exclude, auto=args.auto, overview=args.all, limit=args.limit or 3)
 
@@ -160,5 +163,5 @@ def run():
 if __name__ == "__main__":
     try:
         print(json.dumps(run(), ensure_ascii=False))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, storage.sqlite3.Error) as exc:
         sys.exit(f"review: {exc}")
