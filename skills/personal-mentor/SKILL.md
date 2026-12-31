@@ -26,6 +26,8 @@ description: "手动调用的个人导师。在学习、项目和调试中按需
 
 在隐私约束允许时，按[记忆与会话](references/memory.md)执行以下步骤。脚本均位于当前 Skill 的 `scripts/`。上下文已有未变信息时直接复用。
 
+在 Windows 上将示例中的 `python3` 换为 `py -3` 或本机的 `python`（3.8+）。PowerShell 用 `$env:PERSONAL_MENTOR_HOME` 指定自定义数据目录，按[数据保护指南](references/data-safety.md)用 UTF-8 管道传文本和 JSON。保留返回的相对路径拼写与大小写。
+
 - **线程。** 激活、恢复、压缩后先用 `session.py show` 核对本线程的状态、模式、离线限制和任务指针。仅显式唤醒才 activate，同线程 active 直接接续。暂停、恢复、退出、切换任务或持续模式时更新状态。恢复提示不授予读写或联网权限。
 - **更新提醒。** 仅在手动激活并确认处于 active、允许联网、使用历史和写入时运行 [updater.py](scripts/updater.py) 的 `check --auto`。脚本限制每 24 小时最多自动联网一次。仅有新版才附一条提醒，失败安静跳过，不打断教学。
 - **画像和目标。** 激活时 `memory.py core` 读偏好和自述。用 `task` 核对目标、断点和相关表现，必要时查最近一课、用 `search` 查跨主题经验、用 `source` 追溯原文。依据 `topics/<主题>/MISSION.md` 匹配目标，不随项目自动换主题。只唤醒或指向不明时简短澄清。无档案也能开始，不强制访谈、假定水平或为短答建课。

@@ -9,12 +9,16 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tests.link_fixture import make_link
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-mentor/scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    import storage
 
 
 def fact(task):
@@ -278,6 +282,39 @@ class DataTest(unittest.TestCase):
         self.root.mkdir(exist_ok=True)
         make_link(self.root / "topics", self.root.parent)
         self.run_cli("check", ok=False)
+
+    def test_windows_name_rules_and_native_separators(self):
+        with patch.object(storage, "os", SimpleNamespace(name="nt", sep="\\")):
+            self.assertEqual(storage.relative_name(r"topics\示例\NOTES.md"), "topics/示例/NOTES.md")
+            self.assertTrue(storage.managed("topics/示例/COM10.md"))
+            for bad in ("D:alias", "x:stream", "con", "AUX.txt", "NUL .md", "COM¹", "lpt9",
+                        "x.", "x ", "abc*", "a?", "a|b", "abc<def", "a\\b", ".."):
+                self.assertFalse(storage.managed(f"topics/{bad}/NOTES.md"), bad)
+                self.assertFalse(storage.valid_part(bad), bad)
+
+    def test_utf8_pipes_native_paths_and_bom_json(self):
+        self.env.update(PYTHONIOENCODING="cp1252:strict",
+                        PERSONAL_MENTOR_HOME=str(self.root / "学习 资料 #1"))
+        text = "重试与恢复 ⚡"
+        path = Path("topics/示例/NOTES.md")
+        self.run_cli("put", path, "--expected", "absent", payload=text)
+        item = self.run_cli("get", path)
+        self.assertEqual((item["file"], item["text"]), (path.as_posix(), text))
+        self.assertEqual(self.run_cli("source", path, script="memory.py")["text"], text)
+        payload = "\ufeff" + json.dumps(dict(revision=0, facts={"x": fact("示例")}), ensure_ascii=False)
+        self.run_cli("apply", script="learner_profile.py", payload=payload)
+        self.assertIn("示例", self.profile()["facts"]["x"]["text"])
+        self.run_cli("apply", "示例", script="learning_path.py", payload='\ufeff{"revision":0,"steps":[]}')
+        self.run_cli("check", "--history")
+
+    def test_forget_cannot_succeed_through_a_case_alias(self):
+        name = "topics/Upload/NOTES.md"
+        tag = self.run_cli("put", name, "--expected", "absent", payload="original")["expected"]
+        self.run_cli("forget", name.lower(), "--expected", tag, ok=False)
+        self.assertEqual((self.root / name).read_bytes(), b"original")
+        self.run_cli("forget", name, "--expected", tag)
+        self.assertFalse((self.root / name).exists())
+        self.assertNotIn(b"original", self.db.read_bytes())
 
     def test_rollback_after_failure_or_abrupt_exit(self):
         before = self.legacy()

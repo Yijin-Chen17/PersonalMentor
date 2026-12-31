@@ -17,7 +17,7 @@ class SessionTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "user's learning & 学习"
+        self.root = Path(tmp.name) / "user's learning & 学习 $work %TEMP%"
         self.env = dict(os.environ, PERSONAL_MENTOR_HOME=str(self.root))
 
     def cli(self, *args, thread="one", ok=True, payload="", command=None):
@@ -28,7 +28,7 @@ class SessionTest(unittest.TestCase):
             env["CODEX_THREAD_ID"] = thread
         result = subprocess.run(command or [sys.executable, "-B", str(SCRIPTS / "session.py"), *args],
                                 encoding="utf-8", input=payload, capture_output=True, timeout=10,
-                                env=env, shell=command is not None)
+                                env=env, shell=isinstance(command, str))
         if not ok:
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("Traceback", result.stderr)
@@ -55,6 +55,9 @@ class SessionTest(unittest.TestCase):
         del self.env["PERSONAL_MENTOR_HOME"]
         try:
             response = self.cli(payload=event, command=command)
+            if os.name == "nt":
+                shell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+                self.assertEqual(self.cli(payload=event, command=shell), response)
         finally:
             self.env["PERSONAL_MENTOR_HOME"] = str(self.root)
         self.assertEqual(response, self.hook())

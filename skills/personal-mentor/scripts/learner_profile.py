@@ -289,7 +289,7 @@ def run():
         if args.command == "progress":
             return mastery.progress(data, args.skill, args.context, args.target, args.require)
         return teaching.reflect(data, args.domain, args.situation, args.type, args.stage or (), args.all)
-    patch = storage.decode(sys.stdin.read())
+    patch = storage.decode(sys.stdin.buffer.read())
     with storage.lock(root, write=True):
         data = load(path)
         if args.append:

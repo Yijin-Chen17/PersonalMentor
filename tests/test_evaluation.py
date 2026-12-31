@@ -55,7 +55,7 @@ class EvaluatorTest(unittest.TestCase):
             self.assertFalse((run / name / "reply.txt").exists())
 
     def test_windows_environment_is_disposable_and_powershell_quoted(self):
-        work = PureWindowsPath(r"C:\临时目录\O'Brien $work")
+        work = PureWindowsPath(r"C:\临时目录\O'Brien $work\O’Brien")
         fake = dict(SystemRoot=r"C:\Windows", USERPROFILE=r"C:\Users\real", OPENAI_API_KEY="secret")
         with patch("evals.common.os.name", "nt"), patch.dict(os.environ, fake), \
                 patch("evals.common.subprocess.run") as run:
@@ -68,8 +68,8 @@ class EvaluatorTest(unittest.TestCase):
             self.assertEqual(env["PERSONAL_MENTOR_HOME"], str(work / "data"))
             self.assertNotIn("OPENAI_API_KEY", env)
             prompt = actor_environment(work, "board")
-            self.assertIn(r"$env:USERPROFILE='C:\临时目录\O''Brien $work'", prompt)
-            self.assertIn(r"$env:PERSONAL_MENTOR_HOME='C:\临时目录\O''Brien $work\data'", prompt)
+            self.assertIn(r"$env:USERPROFILE='C:\临时目录\O''Brien $work\O’’Brien'", prompt)
+            self.assertIn(r"$env:PERSONAL_MENTOR_HOME='C:\临时目录\O''Brien $work\O’’Brien\data'", prompt)
             self.assertIn("$env:CODEX_THREAD_ID='board'", prompt)
 
     def test_redirected_report_is_utf8_even_with_legacy_output_encoding(self):

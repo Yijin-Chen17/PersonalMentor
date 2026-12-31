@@ -136,17 +136,25 @@ def hook(root, event):
     return dict(hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=hint))
 
 
+def windows_hook(executable, script, home):
+    # Codex can run a Windows hook through cmd or PowerShell. Keep both outer
+    # shells from expanding paths before the inner PowerShell reads its literals.
+    def literal(path):
+        check(path.isprintable() and '"' not in path, "Invalid Windows hook path")
+        escaped = re.sub(r'[%!$`‘’‚‛“”„‟]', lambda m: f"' + [char]{ord(m[0])} + '", path.replace("'", "''"))
+        return f"('{escaped}')"
+
+    prefix = (f"[Environment]::SetEnvironmentVariable('PERSONAL_MENTOR_HOME', {literal(home)}); "
+              if home else "")
+    return ('powershell.exe -NoProfile -NonInteractive -Command "'
+            + prefix + f'& {literal(executable)} -B {literal(script)} hook"')
+
+
 def hook_command():
     script = str(Path(__file__).resolve())
     home = str(profile.data_root()) if "PERSONAL_MENTOR_HOME" in os.environ else None
     if os.name == "nt":
-        # Codex's default Windows command shell is cmd.exe. Quote every path,
-        # including ones with metacharacters but no spaces. Quotes do not
-        # protect against cmd's variable expansion.
-        for path in (sys.executable, script, home or ""):
-            check(not re.search(r'["%!\r\n]', path), "Unsafe path for a cmd.exe hook")
-        prefix = f'set "PERSONAL_MENTOR_HOME={home}" && ' if home else ""
-        return prefix + f'"{sys.executable}" -B "{script}" hook'
+        return windows_hook(sys.executable, script, home)
     prefix = ["env", "PERSONAL_MENTOR_HOME=" + home] if home else []
     return shlex.join(prefix + [sys.executable, "-B", script, "hook"])
 
@@ -191,6 +199,7 @@ def main():
 if __name__ == "__main__":
     portable.utf8_stdio()
     try:
-        print(json.dumps(main(), ensure_ascii=False))
+        # A PowerShell intermediary may transcode native stdout using the OEM code page.
+        print(json.dumps(main(), ensure_ascii=os.name == "nt" and sys.argv[1:] == ["hook"]))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, storage.sqlite3.Error) as exc:
         sys.exit(f"session: {exc}")

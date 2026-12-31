@@ -179,7 +179,7 @@ def run():
             plan = read(path)
             report, _ = recommend(plan, profile.load(root / "learner.json"))
     else:
-        patch = storage.decode(sys.stdin.read())
+        patch = storage.decode(sys.stdin.buffer.read())
         check(isinstance(patch, dict) and set(patch) <= {
             "revision", "steps", "focus", "accept", "reopen", "learner_revision"}, "Invalid patch fields")
         accept = patch.get("accept", [])

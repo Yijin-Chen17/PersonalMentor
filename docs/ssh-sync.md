@@ -2,7 +2,9 @@
 
 目标是让自己的电脑各自离线学习，联网后再发起双向比对。只连接用户指定的可信设备，不启动服务，不上传到 GitHub。操作见[同步指南](../skills/personal-mentor/references/sync.md)。
 
-Windows 可以使用 OpenSSH 客户端发起同步。远端命令需要 POSIX shell、`env` 和 `python3`，暂不支持在 Windows 默认的 cmd 或 PowerShell 下接收连接。与 macOS 或 Linux 互传时，从 Windows 发起即可。远端路径和协议中的文件名都使用 `/`，遇到 Windows 无法保存的名称时应先在原设备上整理。
+Windows、macOS 和 Linux 可以互相发起同步。默认按远端 POSIX shell、`env` 和 `python3` 生成命令。**远端为 Windows** 时，每次都要添加 `--remote-windows`。远端 OpenSSH 登录 shell 需为 `cmd.exe`，并能运行 `py -3`。本机可在 PowerShell 中发起。工具不会连接设备探测系统或自动更换命令。
+
+Windows 远端默认从 `%USERPROFILE%\.agents\skills\personal-mentor` 启动。自定义目录只接受本地盘符绝对路径，拒绝变量、命令控制符和 UNC 路径。SSH 关闭伪终端，直接使用二进制管道收发内容。协议中的文件名统一使用 `/`，遇到 Windows 无法保存的名称时应先在原设备上整理。
 
 ## 选型和约束
 

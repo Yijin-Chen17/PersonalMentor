@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -51,7 +52,10 @@ def trial_environment(root, thread):
 def actor_environment(work, thread):
     env = trial_environment(work / "data", thread)
     if os.name == "nt":
-        assignments = "; ".join("$env:{}='{}'".format(k, v.replace("'", "''")) for k, v in env.items())
+        def literal(value):
+            # PowerShell also recognizes typographic single quotes as delimiters.
+            return "'" + re.sub("['‘’‚‛]", lambda m: m[0] * 2, value) + "'"
+        assignments = "; ".join(f"$env:{k}={literal(v)}" for k, v in env.items())
         return f"以下 PowerShell 环境变量（回复文件使用 UTF-8）\n{assignments}\n"
     return " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + "。"
 

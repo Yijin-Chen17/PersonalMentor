@@ -305,6 +305,16 @@ def rollback(root, db):
 def commit(root, changes, reason, *, scrub=None, validate=None, finalize=None):
     """Caller holds the root lock. A committed undo log precedes any file replacement."""
     before = inventory(root)
+    # A second spelling on a case-insensitive volume must never create a
+    # second snapshot key or turn a requested deletion into a silent no-op.
+    for name in changes.keys() - before.keys():
+        path = safe(root, name)
+        check(not path.exists(), f"File already exists under a different name: {name}")
+        for parent in path.parents:
+            if parent == root:
+                break
+            if parent.exists():
+                check(parent.name in os.listdir(parent.parent), f"Use the exact directory name: {name}")
     changes = {k: v for k, v in changes.items() if before.get(k) != v}
     if not changes and not scrub and not finalize:
         return

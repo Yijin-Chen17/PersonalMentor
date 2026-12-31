@@ -40,7 +40,9 @@
 
 ## 快速开始
 
-支持 macOS 和 Linux。导师使用 Python 3.8+ 标准库。通过 [Skills CLI](https://github.com/vercel-labs/skills) 安装还需要 Node.js 22.20+ 和 npx。
+支持 Windows、macOS 和 Linux。导师使用 Python 3.8+ 标准库。通过 [Skills CLI](https://github.com/vercel-labs/skills) 安装还需要 Node.js 22.20+ 和 npx。
+
+**Windows** 可直接使用 PowerShell，运行 `py -3 --version` 确认版本。若已有 Python 3.8+ 但没有 `py`，把下文的 `py -3` 换成 `python`。在 Windows 上用 `npx.cmd` 调用 Skills CLI。要使用仓库中的最新修复，请展开下方 Git 安装步骤。
 
 **1. 安装到 Codex**　已有安装请看[版本更新](#版本更新)，避免覆盖个人修改。
 
@@ -60,7 +62,24 @@ git clone https://github.com/Yijin-Chen17/PersonalMentor.git
 cd PersonalMentor
 ```
 
-在仓库根目录执行以下命令，把源码链接到个人 [Skills 目录](https://developers.openai.com/codex/skills/)。安装后请保留这个仓库。
+在仓库根目录按系统选择一组命令，将源码链接到个人 [Skills 目录](https://developers.openai.com/codex/skills/)。安装后请保留这个仓库。
+
+**Windows PowerShell** 使用本地 NTFS 目录联接（Junction），无需开启开发者模式。
+
+```powershell
+$skills = Join-Path $HOME '.agents\skills'
+$target = Join-Path $skills 'personal-mentor'
+$source = (Resolve-Path -LiteralPath '.\skills\personal-mentor' -ErrorAction Stop).Path
+New-Item -ItemType Directory -Path $skills -Force | Out-Null
+if (Test-Path -LiteralPath $target) {
+    Write-Warning "目标已存在，未覆盖：$target"
+} else {
+    New-Item -ItemType Junction -Path $target -Value $source -ErrorAction Stop | Out-Null
+    py -3 -B "$target\scripts\updater.py" version
+}
+```
+
+**macOS 和 Linux** 使用符号链接。
 
 ```sh
 mkdir -p "$HOME/.agents/skills"
@@ -117,6 +136,8 @@ $personal-mentor 带我读懂这个项目。先从入口文件开始，一次只
 
 学习记录、画像、路线和课件默认保存在本机 `~/.personal-mentor/`，不同项目可以接着学。要更换目录，将 `PERSONAL_MENTOR_HOME` 设为项目和 Skill 目录之外的绝对路径。
 
+Windows 默认目录为 `%USERPROFILE%\.personal-mentor`。在 PowerShell 中可用 `$env:PERSONAL_MENTOR_HOME = 'D:\学习资料\导师'` 为当前进程和之后启动的子进程指定目录。手动通过管道传中文时，按[数据保护指南](skills/personal-mentor/references/data-safety.md)设置 UTF-8。
+
 | 你的要求 | 导师的处理 |
 | --- | --- |
 | 「这次别记」 | 本次不写入学习数据。 |
@@ -138,11 +159,15 @@ $personal-mentor 带我读懂这个项目。先从入口文件开始，一次只
 python3 -B skills/personal-mentor/scripts/session.py config
 ```
 
+Windows 在 PowerShell 中运行 `py -3 -B .\skills\personal-mentor\scripts\session.py config`。请在使用 Hook 的机器上生成配置，以便记录本机的解释器和脚本路径。
+
 详见[记忆与会话指南](skills/personal-mentor/references/memory.md)和[设计与限制](docs/memory.md)。
 
 ## 跨设备同步
 
 两台电脑可以分开学习，需要时再说「用 SSH 和 laptop 比对学习数据，先告诉我哪些会变化」。双方都要装有支持同一同步协议的源码，且已有可信的 SSH 登录配置。默认只预览，不后台连接。
+
+三种系统都能发起同步。远端默认使用 POSIX shell 和 `python3`。远端是 Windows 时，每次都加 `--remote-windows`，并确保远端 SSH 使用 `cmd.exe` 且能运行 `py -3`。
 
 **从旧版升级时，请先把两端都更新到支持同步协议 2 的版本。** 无须删除原有索引或重新配对。
 
@@ -168,7 +193,7 @@ python3 -B skills/personal-mentor/scripts/session.py config
 
 - **旧版没有更新脚本**。如果按旧 README 创建了软链接，先在原仓库用 `git status` 确认工作区干净，再用 `git pull --ff-only` 同步 `main`，取得更新脚本。独立复制的旧版请先把整个旧目录备份到 Skills 目录外，再按快速开始安装。
 - **Skills CLI 全局安装**。升级时会比对本地文件和已发布版本，再用 CLI 安装确认的标签并校验文件。检测到个人修改时停止。直接运行 `skills update` 会跟踪原来固定的标签，跨版本升级请用导师或下方命令。
-- **Git 软链接安装**。只支持指向官方仓库 `main` 分支的个人安装。升级会将整个仓库快进到指定发布标签。工作区有改动或分支分叉时，请先自行处理。
+- **Git 符号链接或目录联接安装**。只支持指向官方仓库 `main` 分支的个人安装。升级会将整个仓库快进到指定发布标签。工作区有改动或分支分叉时，请先自行处理。
 
 也可在终端运行下面的命令。先检查，再把最后一行的 `vX.Y.Z` 换成你确认的新版号。
 
@@ -177,6 +202,15 @@ updater="$HOME/.agents/skills/personal-mentor/scripts/updater.py"
 python3 "$updater" version
 python3 "$updater" check
 python3 "$updater" update --confirm vX.Y.Z
+```
+
+Windows PowerShell 使用以下命令。
+
+```powershell
+$updater = Join-Path $HOME '.agents\skills\personal-mentor\scripts\updater.py'
+py -3 -B $updater version
+py -3 -B $updater check
+py -3 -B $updater update --confirm vX.Y.Z
 ```
 
 </details>
@@ -196,6 +230,8 @@ python3 "$updater" update --confirm vX.Y.Z
 python3 -B -m evals test
 python3 -B -m evals full
 ```
+
+Windows 在 PowerShell 中运行 `py -3 -B -m evals test` 和 `py -3 -B -m evals full`。其余评估命令也将 `python3` 换为 `py -3`。
 
 教学规则变化时，可用 `python3 -B -m evals prepare` 生成独立场景，交给现有 Codex Agent 按需作答和复核。不自动调用模型 API。未评审时 full 会明确显示 pending。详见[评估方案及严格验收命令](docs/evaluation.md)和[行为用例](evals/behavior.jsonl)。
 

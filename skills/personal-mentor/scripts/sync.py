@@ -4,10 +4,10 @@ import argparse
 import difflib
 from itertools import islice
 import json
-from pathlib import PurePosixPath
+import os
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 import shlex
-import signal
 import subprocess
 import sys
 import threading
@@ -63,7 +63,7 @@ def receive_items(stream, requested):
     return result
 
 
-def serve(replica):
+def peer_request(replica):
     stream, out = sys.stdin.buffer, sys.stdout.buffer
     send(out, replica.header)
     request = receive(stream)
@@ -80,17 +80,29 @@ def serve(replica):
     check(request["action"] == "apply" and not plan["conflicts"], "Unresolved sync conflict")
     send_items(out, replica.items, model.delta(left, plan))
     incoming = receive_items(stream, model.delta(replica.header, plan))
-    confirmation = receive(stream)
+    return plan, incoming, receive(stream)
+
+
+def serve(replica):
+    # A stalled binary pipe can block even Python's normal shutdown. Cancel
+    # and join the watchdog before making any changes to local data.
+    timer = threading.Timer(TIMEOUT, os._exit, (124,))
+    timer.start()
+    try:
+        request = peer_request(replica)
+    finally:
+        timer.cancel()
+        timer.join()
+    if request is None:
+        return
+    plan, incoming, confirmation = request
     replica.prepare(plan, incoming)
     check(confirmation == {"commit": replica.proof}, "Different merge results. Sync cancelled.")
     replica.commit()
-    send(out, dict(committed=replica.proof))
+    send(sys.stdout.buffer, dict(committed=replica.proof))
 
 
-def ssh_command(args):
-    check(args.host and re.fullmatch(r"(?:[\w][\w.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.host),
-          "Specify a trusted SSH host alias or user@host")
-    # The SSH command runs under the peer's POSIX shell, even on a Windows client.
+def posix_command(args):
     for path in (args.remote_home, args.remote_skill):
         check(path is None or (PurePosixPath(path).is_absolute() and path.isprintable()),
               "Use absolute POSIX paths on the SSH peer")
@@ -98,10 +110,37 @@ def ssh_command(args):
               else '"$HOME/.agents/skills/personal-mentor/scripts/sync.py"')
     prefix = ("env PERSONAL_MENTOR_HOME=" + shlex.quote(args.remote_home) + " "
               if args.remote_home else "")
+    return prefix + "python3 -B " + script + " --serve"
+
+
+def windows_directory(value):
+    # cmd.exe expands %variables% (and sometimes !variables!) even in quotes.
+    # Allow only simple drive paths. Never pass user-provided shell syntax.
+    path = PureWindowsPath(value)
+    check(re.fullmatch(r"[A-Za-z]:[\\/][\w .\\/-]*", value)
+          and all(not part.endswith((" ", ".")) for part in path.parts[1:]),
+          "Use absolute Windows drive paths with only letters, digits, spaces and ._-")
+    return path
+
+
+def windows_command(args):
+    skill = (windows_directory(args.remote_skill) if args.remote_skill is not None else
+             PureWindowsPath(r"%USERPROFILE%\.agents\skills\personal-mentor"))
+    prefix = ""
+    if args.remote_home is not None:
+        prefix = f'set "PERSONAL_MENTOR_HOME={windows_directory(args.remote_home)}" && '
+    script = skill / "scripts" / "sync.py"
+    return prefix + f'py -3 -B "{script}" --serve'
+
+
+def ssh_command(args):
+    check(args.host and re.fullmatch(r"(?:[\w][\w.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.host),
+          "Specify a trusted SSH host alias or user@host")
+    remote = windows_command(args) if args.remote_windows else posix_command(args)
     return ["ssh", "-T", "-x", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
             "-oUpdateHostKeys=no", "-oForwardAgent=no", "-oClearAllForwardings=yes",
             "-oControlPath=none", "-oConnectTimeout=15", "-oServerAliveInterval=15",
-            "-oServerAliveCountMax=3", args.host, prefix + "python3 -B " + script + " --serve"]
+            "-oServerAliveCountMax=3", args.host, remote]
 
 
 def diff(name, local, remote):
@@ -152,10 +191,6 @@ def exchange(args, command, replica, peer):
     return dict(report, applied=True, verified=replica.proof)
 
 
-def timeout(*_):
-    raise TimeoutError("SSH sync timed out. The peer may have committed. Preview again before retrying.")
-
-
 def connect(args, command, replica):
     # Windows has no SIGALRM. Killing the SSH process also releases a blocked
     # pipe read/write, without interrupting a local SQLite transaction.
@@ -179,12 +214,14 @@ def connect(args, command, replica):
             if peer.poll() is None:
                 peer.kill()
             if expired.is_set():
-                timeout()
+                raise TimeoutError("SSH sync timed out. The peer may have committed. Preview again.")
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("host", nargs="?", help="Existing trusted SSH alias or user@host")
+    cli.add_argument("--remote-windows", action="store_true",
+                     help="Windows SSH peer using cmd.exe and py -3 (default: POSIX shell and python3)")
     cli.add_argument("--remote-skill", metavar="PATH", help="Absolute remote Skill directory")
     cli.add_argument("--remote-home", metavar="PATH", help="Absolute remote learning data directory")
     cli.add_argument("--choose", nargs=2, metavar=("local|remote", "ITEM"), action="append", default=[])
@@ -195,9 +232,6 @@ def main():
     args = cli.parse_args()
     if args.serve:
         check(sys.argv[1:] == ["--serve"], "Invalid peer invocation")
-        if hasattr(signal, "SIGALRM"):
-            signal.signal(signal.SIGALRM, timeout)
-            signal.alarm(TIMEOUT)
         return serve(model.Replica(profile.data_root()))
     command = ssh_command(args)
     replica = model.Replica(profile.data_root())

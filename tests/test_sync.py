@@ -23,14 +23,18 @@ def run_client():
     def ssh(command, **kwargs):
         assert command[0] == "ssh"
         (base / "args").write_text("\n".join(command), encoding="utf-8")
-        env, home, python, flag, script, serve = shlex.split(command[-1])
-        assert (env, python, flag, script, serve) == (
-            "env", "python3", "-B", "/Skill directory/scripts/sync.py", "--serve")
-        assert home.startswith("PERSONAL_MENTOR_HOME=/")
-        root = base / home.split("=/", 1)[1]
+        if "--remote-windows" in sys.argv:
+            assert command[-1] == os.environ["WINDOWS_COMMAND"], command[-1]
+            root = base / "b"
+        else:
+            env, home, python, flag, script, serve = shlex.split(command[-1])
+            assert (env, python, flag, script, serve) == (
+                "env", "python3", "-B", "/Skill directory/scripts/sync.py", "--serve")
+            assert home.startswith("PERSONAL_MENTOR_HOME=/")
+            root = base / home.split("=/", 1)[1]
         stub = base / "peer.py"
         peer = stub if stub.exists() else SCRIPTS / "sync.py"
-        return popen([sys.executable, "-B", str(peer), serve], **kwargs,
+        return popen([sys.executable, "-B", str(peer), "--serve"], **kwargs,
                      env=dict(os.environ, PERSONAL_MENTOR_HOME=str(root)))
 
     sys.argv = [str(SCRIPTS / "sync.py"), *sys.argv[2:]]
@@ -66,6 +70,8 @@ class SyncTest(unittest.TestCase):
 
     def sync(self, *args, pair=None, ok=True, host="test-peer"):
         left, right = pair or (self.a, self.b)
+        if "--remote-windows" in args:
+            return self.cli(left, "sync.py", host, *args, ok=ok)
         return self.cli(left, "sync.py", host, "--remote-skill", "/Skill directory",
                         "--remote-home", "/" + right.name, *args, ok=ok)
 
@@ -129,6 +135,50 @@ class SyncTest(unittest.TestCase):
             self.sync(host=host, ok=False)
         for option in ("--remote-home", "--remote-skill"):
             self.assertIn("absolute POSIX", self.sync(option, r"C:\local", ok=False))
+
+    def test_windows_peer_default_and_custom_paths(self):
+        asset = b"\0\xff\r\n\n\x1a" * 10000
+        self.write(self.a, "topics/网络/asset.png", asset)
+        self.write(self.b, "NOTES.md", "复习")
+        self.env["WINDOWS_COMMAND"] = (
+            r'py -3 -B "%USERPROFILE%\.agents\skills\personal-mentor\scripts\sync.py" --serve')
+        token = self.sync("--remote-windows")["token"]
+        self.assertFalse((self.a / "NOTES.md").exists())
+        self.env["WINDOWS_COMMAND"] = (
+            r'set "PERSONAL_MENTOR_HOME=D:\学习 记录" && '
+            r'py -3 -B "C:\Skill directory\personal-mentor\scripts\sync.py" --serve')
+        opts = ("--remote-windows", "--remote-home", r"D:\学习 记录",
+                "--remote-skill", "C:/Skill directory/personal-mentor")
+        self.assertIn("expired", self.sync(*opts, "--apply", token, ok=False))
+        self.apply(*opts)
+        self.assertEqual((self.a / "NOTES.md").read_text(encoding="utf-8"), "复习")
+        self.assertEqual((self.b / "topics/网络/asset.png").read_bytes(), asset)
+        args = (self.base / "args").read_text(encoding="utf-8").splitlines()
+        self.assertIn("-T", args)
+        self.assertIn("-oStrictHostKeyChecking=yes", args)
+
+    def test_windows_peer_rejects_shell_syntax_before_connecting(self):
+        for name in (r"C:relative", "/tmp/posix", r"\\share\dir", r"C:\..\dir", r"D:\bad.",
+                     r"C:\%VAR%", r"C:\!VAR!", r'C:\x" & echo "y', "C:\\x\ny", r"C:\x|y",
+                     r"C:\x^y", r"C:\x:y", r"C:\x&y"):
+            with self.subTest(name=name):
+                error = self.sync("--remote-windows", "--remote-home", name, ok=False)
+                self.assertIn("absolute Windows drive", error)
+        self.sync("--remote-windows", "--remote-skill", r"D:\%TEMP%", ok=False)
+        self.assertFalse((self.base / "args").exists())
+
+    def test_server_timeout_before_commit(self):
+        code = "import sync; sync.TIMEOUT = 0.1; sync.main()"
+        with subprocess.Popen([sys.executable, "-B", "-c", code, "--serve"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=dict(self.env, PERSONAL_MENTOR_HOME=str(self.b))) as peer:
+            try:
+                self.assertEqual(peer.wait(timeout=5), 124)
+                self.assertIn("rows", json.loads(peer.stdout.readline()))
+            finally:
+                if peer.poll() is None:
+                    peer.kill()
+        self.assertFalse(self.b.exists())
 
     def test_timeout_interrupts_blocked_pipe(self):
         with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
