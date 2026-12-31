@@ -58,6 +58,17 @@ def managed(name):
 
 def safe(root, name):
     check(managed(name) or name == HISTORY, f"Unmanaged data path: {name}")
+    return checked_file(root, name)
+
+
+def runtime(root, name):
+    """Local-only state is never part of managed snapshots or sync."""
+    check(name.startswith("system/") and all(p and not p.startswith(".") and p.isprintable()
+          and "\\" not in p for p in name.split("/")), "Invalid runtime path")
+    return checked_file(root, name)
+
+
+def checked_file(root, name):
     path = root
     for part in name.split("/"):
         path = path / part
@@ -100,7 +111,10 @@ def sync_dir(directory):
 
 
 def replace(root, name, raw):
-    path = safe(root, name)
+    atomic_write(safe(root, name), raw)
+
+
+def atomic_write(path, raw):
     if raw is None:
         if path.exists():
             path.unlink()

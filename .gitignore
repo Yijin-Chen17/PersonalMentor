@@ -13,3 +13,6 @@ learner.json
 /NOTES.md
 /profile-meta.json
 /backups/history.sqlite3*
+/system/sessions/
+/system/vocabulary.sqlite3*
+/system/.vocab-*
