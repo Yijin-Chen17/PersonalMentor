@@ -100,14 +100,17 @@ def document(root, args):
     if args.command == "get":
         return dict(file=name, expected=tag, text=old.decode() if old is not None else None)
     check(tag == args.expected, "Document changed. Read and reconcile before retrying.")
+    from sync_model import mark_erased
     if args.command == "forget":
-        profile.persist(root, {name: None}, scrub=lambda files: files.pop(name, None))
+        profile.persist(root, {name: None}, scrub=lambda files: files.pop(name, None),
+                        finalize=mark_erased({name: None}))
         return dict(forgotten=name)
     raw = sys.stdin.read().encode()
     check(raw.strip(), "Empty document")
     if raw != old or args.erase_history:
         scrub = (lambda files: files.pop(name, None)) if args.erase_history else None
-        profile.persist(root, {name: raw}, scrub=scrub)
+        profile.persist(root, {name: raw}, scrub=scrub,
+                        finalize=mark_erased({name: raw}) if scrub else None)
     return dict(file=name, expected=storage.digest(raw))
 
 

@@ -211,7 +211,8 @@ def sanitize(files, remove, withdraw, removed):
     files.update(fmt.pack(clean, meta, removed))
 
 
-def persist(root, changes, *, updated=None, remove=(), withdraw=(), reason="before-write", scrub=None):
+def persist(root, changes, *, updated=None, remove=(), withdraw=(), reason="before-write",
+            scrub=None, finalize=None):
     original = fmt.current(root)
     old, meta, _ = fmt.unpack(original)
     validate(old)
@@ -222,12 +223,15 @@ def persist(root, changes, *, updated=None, remove=(), withdraw=(), reason="befo
     if remove or withdraw:
         def scrub(files):
             sanitize(files, remove, withdraw, removed)
+    if withdraw:
+        from sync_model import mark_erased
+        finalize = mark_erased({"teaching/" + k: None for k in withdraw})
     if original and not meta:
         reason = "migration"
     changes.update(fmt.pack(data, meta, removed))
     def verify():
         check(load(root / storage.CORE) == data, "Profile round-trip failed")
-    storage.commit(root, changes, reason, scrub=scrub, validate=verify)
+    storage.commit(root, changes, reason, scrub=scrub, validate=verify, finalize=finalize)
 
 
 def append_only(data, patch):

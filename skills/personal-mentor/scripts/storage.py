@@ -235,7 +235,7 @@ def prune(db, scrub=None):
     days, pinned, used = set(), 0, set()
     for i, item in enumerate(listing(db)):
         n, day = item["id"], item["created"][:10]
-        important = item["reason"] in ("manual", "migration", "before-restore")
+        important = item["reason"] in ("manual", "migration", "before-restore", "before-sync")
         if important:
             pinned += 1
         if i >= 10 and not (important and pinned <= 10) and (day in days or len(days) >= 30):
@@ -271,18 +271,18 @@ def rollback(root, db):
     return len(rows)
 
 
-def commit(root, changes, reason, *, scrub=None, validate=None):
+def commit(root, changes, reason, *, scrub=None, validate=None, finalize=None):
     """Caller holds the root lock. A committed undo log precedes any file replacement."""
     before = inventory(root)
     changes = {k: v for k, v in changes.items() if before.get(k) != v}
-    if not changes and not scrub:
+    if not changes and not scrub and not finalize:
         return
     with database(root, write=True) as db:
         check(not pending(db), "Unfinished recovery")
         with db:
             last = db.execute("SELECT max(id) FROM snapshots").fetchone()[0]
-            if before:
-                if (not last or reason in ("migration", "before-restore")
+            if before or reason == "before-sync":
+                if (not last or reason in ("migration", "before-restore", "before-sync")
                         or manifest(db, last) != hashes(before)):
                     archive(db, before, reason)
                 else:
@@ -300,6 +300,7 @@ def commit(root, changes, reason, *, scrub=None, validate=None):
             if validate:
                 validate()
             with db:
+                db.execute("BEGIN")
                 if scrub:
                     prune(db, scrub)
                 after = dict(before)
@@ -310,6 +311,8 @@ def commit(root, changes, reason, *, scrub=None, validate=None):
                         after[name] = target
                 archive(db, after, "automatic" if before else "initial")
                 prune(db)
+                if finalize:
+                    finalize(db)
                 db.execute("DELETE FROM undo")
         except BaseException:
             rollback(root, db)
