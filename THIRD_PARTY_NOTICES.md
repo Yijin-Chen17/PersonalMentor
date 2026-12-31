@@ -9,7 +9,9 @@ Copyright 2025 Data Intelligence Lab, The University of Hong Kong
 Personal Mentor adapts DeepTutor's learner and user profiles, Chinese update,
 audit and deduplication prompts, evidence checks, wording guard and atomic
 file writing. The adaptation replaces account services and platform activity
-logs with local evidence and incremental learner views for Codex.
+logs with local evidence and incremental learner views for Codex. The local
+learning path adapts prerequisite checks, return to the original objective
+and stable step identities during reordering.
 
 ```text
 

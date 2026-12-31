@@ -1,4 +1,5 @@
 import argparse
+from contextlib import contextmanager
 from datetime import date
 import fcntl
 import json
@@ -194,6 +195,24 @@ def select(data, terms, full):
             "views": views}
 
 
+def data_root():
+    root = Path(os.environ.get("PERSONAL_MENTOR_HOME", Path.home() / ".personal-mentor"))
+    check(root.is_absolute(), "PERSONAL_MENTOR_HOME must be absolute")
+    check(not (root / "learner.json").is_symlink(), "Refusing a symlinked learner file")
+    return root
+
+
+@contextmanager
+def write_lock(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def run():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
@@ -208,19 +227,14 @@ def run():
     goals.add_argument("--require", nargs="+", choices=mastery.ACTIONS, help="Custom goal actions")
     commands.add_parser("apply", help="Apply a revisioned JSON patch from stdin")
     args = cli.parse_args()
-    root = Path(os.environ.get("PERSONAL_MENTOR_HOME", Path.home() / ".personal-mentor"))
-    check(root.is_absolute(), "PERSONAL_MENTOR_HOME must be absolute")
+    root = data_root()
     path = root / "learner.json"
-    check(not path.is_symlink(), "Refusing a symlinked learner file")
     if args.command == "read":
         return select(load(path), args.terms, args.all)
     if args.command == "progress":
         return mastery.progress(load(path), args.skill, args.context, args.target, args.require)
     patch = json.load(sys.stdin)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(root, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with write_lock(root):
         data = load(path)
         updated, invalidated, unlinked = apply(data, patch)
         if updated != data:
@@ -230,8 +244,6 @@ def run():
         if unlinked:
             result["unlinked"] = unlinked
         return result
-    finally:
-        os.close(fd)
 
 
 if __name__ == "__main__":
