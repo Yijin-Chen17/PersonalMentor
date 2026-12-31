@@ -84,11 +84,16 @@ def summarize(rows):
     level, support = 0, []
     transfer, review = [], []
     retention = "untested"
+    # Older profiles may link different contexts or challenge levels. Keep
+    # those observations, but do not infer retention from an unequal test.
+    scopes = {key: (f["performance"]["context"], f["performance"]["challenge"])
+              for key, f in rows}
     for key, fact in rows:
         p = fact["performance"]
         ctx, kind = p["context"], fact["kind"]
         difficulty = CHALLENGES.index(p["challenge"])
-        if "retest" in p:
+        comparable = scopes.get(p.get("retest")) == scopes[key]
+        if comparable:
             review = [p["retest"], key]
             retention = "verified" if kind == "independent" else "review"
         unresolved = open_errors.get(ctx)

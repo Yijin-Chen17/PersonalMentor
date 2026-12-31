@@ -11,7 +11,9 @@ audit and deduplication prompts, evidence checks, wording guard and atomic
 file writing. The adaptation replaces account services and platform activity
 logs with local evidence and incremental learner views for Codex. The local
 learning path adapts prerequisite checks, return to the original objective
-and stable step identities during reordering.
+and stable step identities during reordering. The review planner adapts
+the knowledge-type interval sequences, evidence replay and short-session
+protection from deeptutor/learning/scheduler.py to day-level observations.
 
 ```text
 
