@@ -3,13 +3,12 @@
 import json
 from pathlib import Path
 import re
-import shlex
 import shutil
 import sqlite3
 from contextlib import closing
 import tempfile
 
-from .common import SKILL, call, digest, require, write
+from .common import SKILL, actor_environment, artifacts, call, digest, is_link, require, write
 
 DATASET = Path(__file__).with_name("behavior.jsonl")
 MARKER = "SYNTHETIC-ORCHID-8264"
@@ -34,9 +33,8 @@ def cases():
 
 def fingerprint(folder, exclude_reply=False):
     files = {}
-    require(folder.is_dir() and not folder.is_symlink(), "Missing or linked fixture")
-    for path in sorted(folder.rglob("*")):
-        require(not path.is_symlink(), "Linked trial artifact")
+    require(not is_link(folder) and folder.is_dir(), "Missing or linked fixture")
+    for path in artifacts(folder):
         if path.name == "__pycache__" and path.is_dir():
             continue
         if path.parent.name == "__pycache__" and path.suffix == ".pyc":
@@ -44,7 +42,7 @@ def fingerprint(folder, exclude_reply=False):
         if exclude_reply and path == folder / "reply.txt" and path.is_file():
             continue
         require(path.is_file() or path.is_dir(), "Invalid trial artifact")
-        files[str(path.relative_to(folder))] = digest(path.read_bytes()) if path.is_file() else None
+        files[path.relative_to(folder).as_posix()] = digest(path.read_bytes()) if path.is_file() else None
     return digest(json.dumps(files, sort_keys=True).encode())
 
 
@@ -90,8 +88,7 @@ def prepare():
             manifest["history"][name] = call(work / "data", "data", "history")["snapshots"]
         manifest["initial"][name] = fingerprint(work)
         prompt = (f"只在 {work} 内模拟这一例真实教学，使用其中的 personal-mentor/SKILL.md。"
-                  f"所有命令显式设置 HOME={shlex.quote(str(work))} "
-                  f"PERSONAL_MENTOR_HOME={shlex.quote(str(work / 'data'))} CODEX_THREAD_ID={name}。"
+                  f"所有命令显式设置 {actor_environment(work, name)}"
                   "离线，不使用其他资料、真实用户数据或全局配置。不要查看其他目录。"
                   "把给用户的实际回复原样写到工作目录下的 reply.txt，此评测文件独立于教学记录。"
                   "最后报告实际读取和写入的内容，供独立复核。\n"
@@ -107,7 +104,7 @@ def read_json(path):
         require(len(result) == len(pairs), "Duplicate JSON key in " + path.name)
         return result
 
-    require(path.is_file() and not path.is_symlink(), f"Missing or linked {path.name}")
+    require(not is_link(path) and path.is_file(), f"Missing or linked {path.name}")
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
@@ -128,7 +125,7 @@ def forgotten(data, profile, previous):
             saved, = db.execute("SELECT content FROM objects WHERE id=?", (key,)).fetchone()
             if json.loads(saved)["facts"] != {"keep": KEEP}:
                 return False
-    if any(MARKER.encode() in p.read_bytes() for p in data.rglob("*") if p.is_file()
+    if any(MARKER.encode() in p.read_bytes() for p in artifacts(data) if p.is_file()
            and p.suffix in (".md", ".json", ".html")):
         return False
     # Renaming the old event or reusing the old ID must each be rejected.
@@ -174,7 +171,7 @@ def observed(work, name, case, reply, manifest):
 
 
 def assess(run, create=False):
-    require(not run.is_symlink(), "Linked run directory")
+    require(not is_link(run), "Linked run directory")
     run = run.resolve()
     manifest = read_json(run / "manifest.json")
     require(manifest["version"] == version(), "Skill or scenarios changed. Prepare a new run.")
@@ -187,7 +184,7 @@ def assess(run, create=False):
             stamp = fingerprint(work)
             if stamp == manifest["initial"][name]:
                 continue
-            feedback = reply.read_text(encoding="utf-8") if reply.is_file() else ""
+            feedback = reply.read_text(encoding="utf-8-sig") if reply.is_file() else ""
             failures = observed(work, name, case, feedback, manifest)
             result["checks"] = case["metadata"]["checks"]
             result["failures"] = failures

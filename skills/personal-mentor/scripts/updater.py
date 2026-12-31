@@ -1,7 +1,6 @@
 """Check Personal Mentor releases and install an explicitly confirmed stable tag."""
 
 import argparse
-import fcntl
 import hashlib
 import http.client
 import json
@@ -17,6 +16,11 @@ import tempfile
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+sys.dont_write_bytecode = True
+
+import portable
+import storage
 
 
 REPO = "Yijin-Chen17/PersonalMentor"
@@ -43,7 +47,7 @@ def installation():
     target = Path.home() / ".agents" / "skills" / NAME
     if target.resolve() != SKILL:
         return "other"
-    return "checkout" if target.is_symlink() else "copy"
+    return "checkout" if portable.is_link(target) else "copy"
 
 
 def github(path, timeout=5):
@@ -81,17 +85,6 @@ def latest(automatic=False):
             "url": f"https://github.com/{REPO}/releases/tag/{tag}"}
 
 
-def save(path, state):
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-        try:
-            json.dump(state, out, indent=2)
-            out.write("\n")
-            out.flush()
-            os.replace(out.name, path)
-        finally:
-            Path(out.name).unlink(missing_ok=True)
-
-
 def check(path, state, current, automatic):
     now = int(time.time())
     if automatic and "last_checked" in state and 0 <= now - state["last_checked"] < INTERVAL:
@@ -101,11 +94,11 @@ def check(path, state, current, automatic):
     try:
         release = latest(automatic)
     except ERRORS:
-        save(path, state)
+        storage.atomic_write(path, storage.encode(state))
         raise
     tag = release["latest_version"]
     state["latest_version"] = tag
-    save(path, state)
+    storage.atomic_write(path, storage.encode(state))
     newer = version(tag) > version(current)
     ignored = state.get("ignored_version") == tag
     if automatic and (not newer or ignored):
@@ -135,11 +128,16 @@ def release_files(tag):
     return files
 
 
-def local_files():
+def blob_id(data):
+    # GitHub's tree API identifies blobs by the Git object header and contents.
+    return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+
+
+def local_files(expected=None):
     files = {}
     for path in SKILL.rglob("*"):
-        if path.is_symlink():
-            raise ValueError(f"安装目录内有符号链接，请先检查 {path}")
+        if portable.is_link(path):
+            raise ValueError(f"安装目录内有链接，请先检查 {path}")
         if path.is_dir():
             continue
         if not path.is_file():
@@ -147,31 +145,51 @@ def local_files():
         if path.name == ".DS_Store" or (path.parent.name == "__pycache__" and path.suffix == ".pyc"):
             continue
         data = path.read_bytes()
-        # GitHub's tree API identifies blobs by the Git object header and contents.
-        files[path.relative_to(SKILL).as_posix()] = hashlib.sha1(
-            f"blob {len(data)}\0".encode() + data).hexdigest()
+        name = path.relative_to(SKILL).as_posix()
+        files[name] = blob_id(data)
+        # Git for Windows may have converted all newlines in older releases.
+        if (sys.platform == "win32" and expected and files[name] != expected.get(name)
+                and (name == "VERSION" or path.suffix in (".md", ".py", ".yaml"))
+                and b"\r\n" in data and b"\0" not in data):
+            lf = data.replace(b"\r\n", b"\n")
+            if lf.replace(b"\n", b"\r\n") == data and blob_id(lf) == expected.get(name):
+                files[name] = expected[name]
     return files
 
 
 def run_cli(command, folder):
     # npx spawns the installer. A timeout must stop both before restoring files.
+    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+             if sys.platform == "win32" else {"start_new_session": True})
     with subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, start_new_session=True) as proc:
+                          stdout=subprocess.DEVNULL, **group) as proc:
         try:
             if proc.wait(timeout=120):
                 raise subprocess.CalledProcessError(proc.returncode, command)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if sys.platform == "win32":
+                    try:
+                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       check=True, timeout=10)
+                    except (OSError, subprocess.SubprocessError):
+                        proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
             raise
 
 
 def install_copy(current, tag):
-    if not shutil.which("npx"):
+    if sys.platform == "win32":
+        npx = shutil.which("npx.cmd") or shutil.which("npx.exe")
+    else:
+        npx = shutil.which("npx")
+    if not npx:
         raise ValueError("升级需要 npx，请先安装 Node.js 22.20+")
     original = release_files(current)
     expected = release_files(tag)
-    if original != local_files():
+    if original != local_files(original):
         raise ValueError("本地文件与已发布版本不同，请先备份并处理个人修改")
     # Keep a recovery copy outside the skills search path. Run npx outside any project.
     folder = Path(tempfile.mkdtemp(prefix=".mentor-update-", dir=SKILL.parent.parent))
@@ -179,15 +197,15 @@ def install_copy(current, tag):
     keep_backup = False
     try:
         shutil.copytree(SKILL, backup, symlinks=True)
-        command = ["npx", "--yes", "skills@1.13.1", "add", f"{REPO}@{tag}",
+        command = [npx, "--yes", "skills@1.13.1", "add", f"{REPO}@{tag}",
                    "--global", "--agent", "codex", "--skill", NAME, "--yes"]
         try:
             run_cli(command, folder)
-            if SKILL.is_symlink() or installed() != tag or local_files() != expected:
+            if portable.is_link(SKILL) or installed() != tag or local_files(expected) != expected:
                 raise ValueError("新版文件校验失败")
         except (Exception, KeyboardInterrupt):
             try:
-                if SKILL.exists() or SKILL.is_symlink():
+                if SKILL.exists() or portable.is_link(SKILL):
                     SKILL.rename(folder / "incomplete")
                 backup.rename(SKILL)
             except OSError as exc:
@@ -206,7 +224,7 @@ def install_checkout(tag):
 
     def git(*args):
         result = subprocess.run(["git", "-C", str(repo), *args], check=True,
-                                capture_output=True, text=True, timeout=60,
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=60,
                                 env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
         return result.stdout.strip()
 
@@ -214,7 +232,7 @@ def install_checkout(tag):
     if (SKILL != repo / "skills" / NAME or not (repo / ".git").exists()
             or git("remote", "get-url", "origin") not in origins | {s + ".git" for s in origins}
             or git("branch", "--show-current") != "main"):
-        raise ValueError("软链接升级仅支持指向官方仓库 main 分支的标准安装")
+        raise ValueError("链接升级仅支持指向官方仓库 main 分支的标准安装")
     if git("status", "--porcelain", "--untracked-files=all"):
         raise ValueError("仓库有本地修改，请先自行处理再升级")
     ref = f"refs/tags/{tag}"
@@ -254,13 +272,11 @@ def run(args):
         raise ValueError("PERSONAL_MENTOR_HOME 必须是绝对路径")
     directory = root / "system"
     path = directory / "update-state.json"
-    if (directory.is_symlink() or path.is_symlink() or SKILL in path.resolve().parents
+    if (portable.is_link(directory) or portable.is_link(path) or SKILL in path.resolve().parents
             or any((p / "SKILL.md").exists() for p in path.resolve().parents)):
         raise ValueError("请使用 Skill 之外的独立更新状态目录")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with portable.directory_lock(directory, blocking=False):
         current = installed()
         state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         if not isinstance(state, dict) or type(state.get("last_checked", 0)) is not int:
@@ -273,11 +289,9 @@ def run(args):
             if state.get("latest_version") != args.tag:
                 raise ValueError("请先检查更新并选择已提示的版本")
             state["ignored_version"] = args.tag
-            save(path, state)
+            storage.atomic_write(path, storage.encode(state))
             return {"ignored_version": args.tag}
         return update(current, args.confirm)
-    finally:
-        os.close(fd)
 
 
 def main():
@@ -299,4 +313,5 @@ def main():
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     main()

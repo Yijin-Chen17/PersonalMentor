@@ -1,7 +1,7 @@
 """Run the update commands offline, with disposable homes and releases."""
 
 import contextlib
-import importlib.util
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -13,10 +13,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.link_fixture import make_link
+
 PACKAGE = Path(__file__).resolve().parents[1] / "skills" / "personal-mentor"
-SPEC = importlib.util.spec_from_file_location("updater", PACKAGE / "scripts/updater.py")
-updater = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(updater)
+with patch.object(sys, "path", [str(PACKAGE / "scripts"), *sys.path]):
+    import updater
 
 
 def release(tag="v1.10.0", **changes):
@@ -35,7 +36,8 @@ class UpdateTest(unittest.TestCase):
         self.skill.parent.mkdir(parents=True)
         shutil.copytree(PACKAGE, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
         self.set_version("1.9.0")
-        self.start(patch.dict(os.environ, HOME=str(self.home), PERSONAL_MENTOR_HOME=str(self.data),
+        self.start(patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                              PERSONAL_MENTOR_HOME=str(self.data),
                               GIT_CONFIG_GLOBAL=os.devnull))
         self.start(patch.object(updater, "SKILL", self.skill))
         self.api = self.start(patch.object(updater, "github", return_value=release()))
@@ -58,7 +60,7 @@ class UpdateTest(unittest.TestCase):
         self.api.assert_not_called()
         self.assertFalse(self.data.exists())
         with patch.object(updater, "SKILL", PACKAGE):
-            self.assertIn("## " + updater.installed(), (PACKAGE / "CHANGELOG.md").read_text())
+            self.assertIn("## " + updater.installed(), (PACKAGE / "CHANGELOG.md").read_text(encoding="utf-8"))
 
     def test_interval_ignore_and_explicit_recheck(self):
         clock = self.start(patch.object(updater.time, "time", return_value=100))
@@ -79,7 +81,7 @@ class UpdateTest(unittest.TestCase):
         clock.return_value += 86400
         self.api.return_value = release("v2.0.0")
         self.assertEqual(self.cli("check", "--auto")["latest_version"], "v2.0.0")
-        self.assertNotIn("新增练习", self.state.read_text())
+        self.assertNotIn("新增练习", self.state.read_text(encoding="utf-8"))
 
     def test_offline_auto_is_quiet_and_manual_reports_errors(self):
         self.api.side_effect = OSError("offline")
@@ -94,8 +96,10 @@ class UpdateTest(unittest.TestCase):
 
     def test_overlapping_checks_only_query_once(self):
         def during_request(*args, **kwargs):
-            # The second activation arrives while the first is still fetching.
-            self.assertIsNone(self.cli("check", "--auto"))
+            # A Windows mutex can be acquired recursively by its owning thread.
+            self.assertEqual(self.api.call_count, 1)
+            with ThreadPoolExecutor(max_workers=1) as workers:
+                self.assertIsNone(workers.submit(self.cli, "check", "--auto").result(timeout=5))
             return release()
 
         self.api.side_effect = during_request
@@ -114,14 +118,24 @@ class UpdateTest(unittest.TestCase):
     def test_rejects_unsafe_state(self):
         with patch.dict(os.environ, PERSONAL_MENTOR_HOME="relative"):
             self.assertIsNone(self.cli("check", "--auto"))
-        self.state.parent.mkdir(parents=True)
-        target = self.data / "learner.json"
-        target.write_text("untouched")
-        self.state.symlink_to(target)
+        self.data.mkdir()
+        outside = self.home / "outside"
+        outside.mkdir()
+        make_link(self.state.parent, outside)
         with self.assertRaises(SystemExit):
             self.cli("check")
         self.api.assert_not_called()
-        self.assertEqual(target.read_text(), "untouched")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_rejects_linked_state_file(self):
+        self.state.parent.mkdir(parents=True)
+        target = self.data / "learner.json"
+        target.write_bytes(b"untouched")
+        make_link(self.state, self.skill if os.name == "nt" else target)
+        with self.assertRaises(SystemExit):
+            self.cli("check")
+        self.api.assert_not_called()
+        self.assertEqual(target.read_bytes(), b"untouched")
 
     def test_upgrade_requires_exact_confirmed_latest(self):
         with patch.object(updater, "install_copy") as installer:
@@ -133,7 +147,8 @@ class UpdateTest(unittest.TestCase):
             installer.assert_not_called()
 
     def test_cannot_update_another_installation(self):
-        with patch.dict(os.environ, HOME=str(self.home / "other")):
+        other = str(self.home / "other")
+        with patch.dict(os.environ, HOME=other, USERPROFILE=other):
             with self.assertRaisesRegex(SystemExit, "安装路径"):
                 self.cli("update", "--confirm", "v1.10.0")
         self.api.assert_not_called()
@@ -149,7 +164,30 @@ class UpdateTest(unittest.TestCase):
                    "git/trees/v1.10.0?recursive=1": tree("1.10.0"),
                    "git/trees/v1.9.0?recursive=1": tree("1.9.0")}
         self.api.side_effect = lambda path, **kwargs: mapping[path]
-        self.start(patch.object(updater.shutil, "which", return_value="/bin/npx"))
+        self.which = self.start(patch.object(updater.shutil, "which", return_value="/bin/npx"))
+
+    def test_windows_accepts_only_complete_text_line_ending_conversion(self):
+        doc = self.skill / "SKILL.md"
+        doc.write_bytes(b"hello\nworld\n")
+        other = self.skill / "asset.bin"
+        other.write_bytes(b"hello\n")
+        expected = updater.local_files()
+        with patch.object(sys, "platform", "win32"):
+            doc.write_bytes(b"hello\r\nworld\r\n")
+            self.assertEqual(updater.local_files(expected), expected)
+            other.write_bytes(b"hello\r\n")
+            self.assertNotEqual(updater.local_files(expected), expected)
+            other.write_bytes(b"hello\n")
+            for changed in (b"custom\r\nworld\r\n", b"hello\nworld\r\n"):
+                doc.write_bytes(changed)
+                self.assertNotEqual(updater.local_files(expected), expected)
+
+    def test_rejects_linked_folder_inside_copy(self):
+        self.mock_trees()
+        make_link(self.skill / "extra", self.skill / "agents")
+        with patch.object(updater, "run_cli") as run, self.assertRaisesRegex(SystemExit, "链接"):
+            self.cli("update", "--confirm", "v1.10.0")
+        run.assert_not_called()
 
     def test_copy_checks_local_changes_before_calling_cli(self):
         self.mock_trees()
@@ -167,15 +205,43 @@ class UpdateTest(unittest.TestCase):
         profile.write_text("untouched")
 
         def install(cmd, folder):
-            self.assertEqual(cmd, ["npx", "--yes", "skills@1.13.1", "add",
+            self.assertEqual(cmd, [self.which.return_value, "--yes", "skills@1.13.1", "add",
                                    "Yijin-Chen17/PersonalMentor@v1.10.0", "--global",
                                    "--agent", "codex", "--skill", "personal-mentor", "--yes"])
             self.set_version("1.10.0")
 
         with patch.object(updater, "run_cli", side_effect=install):
             self.assertTrue(self.cli("update", "--confirm", "v1.10.0")["updated"])
+        self.which.assert_called_once_with("npx.cmd" if os.name == "nt" else "npx")
         self.assertEqual(self.cli("version")["current_version"], "v1.10.0")
         self.assertEqual(profile.read_text(), "untouched")
+
+    def test_installer_runs_in_staging_directory(self):
+        folder = self.home / "更新 staging"
+        folder.mkdir()
+        if os.name == "nt":
+            npx = self.home / "Node tools" / "npx.cmd"
+            npx.parent.mkdir()
+            npx.write_bytes(b"@echo off\r\necho %1 >invoked.txt\r\n")
+            cmd = [str(npx)]
+        else:
+            cmd = [sys.executable, "-c",
+                   "import sys, pathlib\npathlib.Path('invoked.txt').write_bytes(sys.argv[1].encode())"]
+        updater.run_cli([*cmd, "skills@1.13.1"], folder)
+        self.assertEqual((folder / "invoked.txt").read_bytes().strip(), b"skills@1.13.1")
+
+    def test_windows_timeout_stops_installer_tree_before_rollback(self):
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True), \
+                patch.object(subprocess, "Popen") as popen, patch.object(subprocess, "run") as kill:
+            child = popen.return_value.__enter__.return_value
+            child.wait.side_effect = subprocess.TimeoutExpired("npx.cmd", 120)
+            child.poll.return_value = None
+            child.pid = 123
+            with self.assertRaises(subprocess.TimeoutExpired):
+                updater.run_cli(["npx.cmd"], self.home)
+            self.assertEqual(popen.call_args.kwargs["creationflags"], 512)
+            self.assertEqual(kill.call_args.args[0], ["taskkill", "/PID", "123", "/T", "/F"])
 
     def test_partial_install_and_bad_verification_restore_previous_files(self):
         self.mock_trees()
@@ -201,7 +267,7 @@ class UpdateTest(unittest.TestCase):
         self.skill.rename(source / "skills" / self.skill.name)
 
         def git(repo, *args):
-            return subprocess.check_output(["git", "-C", str(repo), *args], text=True,
+            return subprocess.check_output(["git", "-C", str(repo), *args], encoding="utf-8",
                                            stderr=subprocess.PIPE).strip()
 
         git(source, "init", "-b", "main")
@@ -214,7 +280,7 @@ class UpdateTest(unittest.TestCase):
         (source / "skills/personal-mentor/VERSION").write_text("1.10.0\n")
         git(source, "commit", "-am", "new")
         git(source, "tag", "v1.10.0")
-        self.skill.symlink_to(checkout / "skills/personal-mentor")
+        make_link(self.skill, checkout / "skills/personal-mentor")
         updater.SKILL = self.skill.resolve()
         with self.assertRaisesRegex(SystemExit, "官方仓库"):
             self.cli("update", "--confirm", "v1.10.0")
@@ -237,7 +303,7 @@ class UpdateTest(unittest.TestCase):
             self.cli("update", "--confirm", "v1.10.0")
         extra.unlink()
         self.assertTrue(self.cli("update", "--confirm", "v1.10.0")["updated"])
-        self.assertTrue(self.skill.is_symlink())
+        self.assertTrue(updater.portable.is_link(self.skill))
         self.assertEqual(git(checkout, "rev-parse", "HEAD"), git(source, "rev-parse", "HEAD"))
 
     def test_divergent_checkout_preserves_local_commit(self):

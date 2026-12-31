@@ -10,6 +10,7 @@ import struct
 import tempfile
 import unicodedata
 
+import portable
 import storage
 from storage import check
 
@@ -37,7 +38,7 @@ def unit(values):
 
 def build(root, source):
     """Stream a fastText .vec file into a private, atomically replaced SQLite index."""
-    check(source.is_file() and not source.is_symlink(), "Expected a local text vector file")
+    check(source.is_file() and not portable.is_link(source), "Expected a local text vector file")
     dest = storage.runtime(root, INDEX)
     check(dest.resolve() != source.resolve(), "Choose a separate model file")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

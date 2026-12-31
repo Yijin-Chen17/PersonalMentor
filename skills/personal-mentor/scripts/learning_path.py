@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 import learner_profile as profile
 from learner_profile import check
 import mastery
+import portable
 import storage
 
 
@@ -135,7 +136,7 @@ def rebase(root, path, old, patch):
     check(set(patch) <= {"revision", "steps", "focus"}
           and type(patch.get("revision")) is int and 0 < patch["revision"] < old["revision"],
           "Re-read the route before accepting, reopening or replacing it")
-    name = str(path.relative_to(root))
+    name = path.relative_to(root).as_posix()
     base = None
     with storage.database(root) as db:
         for entry in storage.listing(db):
@@ -171,10 +172,8 @@ def run():
     root = profile.data_root()
     check(label(args.topic) and args.topic not in (".", "..") and "/" not in args.topic
           and "\\" not in args.topic, "Invalid topic name")
-    path = root / "topics" / args.topic / "PATH.json"
-    profile.check_data_dir(path.parent)
-    check(not any(p.is_symlink() for p in (path.parent.parent, path.parent, path)),
-          "Refusing a symlinked topic or path file")
+    name = f"topics/{args.topic}/PATH.json"
+    path = storage.safe(root, name)
     if args.command == "show":
         with storage.lock(root):
             plan = read(path)
@@ -205,11 +204,12 @@ def run():
             report, plan["accepted"] = recommend(plan, learner, accept)
             if plan != old:
                 plan["revision"] += 1
-                profile.persist(root, {str(path.relative_to(root)): storage.encode(plan)})
+                profile.persist(root, {name: storage.encode(plan)})
     return dict(report, revision=plan["revision"], steps=plan["steps"], focus=plan["focus"])
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         print(json.dumps(run(), ensure_ascii=False))
     except (OSError, ValueError, TypeError, KeyError, RecursionError, storage.sqlite3.Error) as exc:

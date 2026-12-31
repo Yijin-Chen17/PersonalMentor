@@ -3,14 +3,39 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-mentor/scripts"
+
+
+def run_client():
+    """Replace ssh with a local peer, without requiring /bin/sh or PATH tricks."""
+    popen = subprocess.Popen
+    base = Path(os.environ["TEST_ROOT"])
+
+    def ssh(command, **kwargs):
+        assert command[0] == "ssh"
+        (base / "args").write_text("\n".join(command), encoding="utf-8")
+        env, home, python, flag, script, serve = shlex.split(command[-1])
+        assert (env, python, flag, script, serve) == (
+            "env", "python3", "-B", "/Skill directory/scripts/sync.py", "--serve")
+        assert home.startswith("PERSONAL_MENTOR_HOME=/")
+        root = base / home.split("=/", 1)[1]
+        stub = base / "peer.py"
+        peer = stub if stub.exists() else SCRIPTS / "sync.py"
+        return popen([sys.executable, "-B", str(peer), serve], **kwargs,
+                     env=dict(os.environ, PERSONAL_MENTOR_HOME=str(root)))
+
+    sys.argv = [str(SCRIPTS / "sync.py"), *sys.argv[2:]]
+    with patch.object(subprocess, "Popen", ssh):
+        runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 def fact(key, **extra):
@@ -23,22 +48,14 @@ class SyncTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.a, self.b, self.c = [self.base / name for name in "abc"]
-        self.ssh = self.base / "ssh"
-        self.ssh.write_text("""#!/bin/sh
-set -eu
-for arg do
-  last="$arg"
-done
-printf '%s\\n' "$@" > "$ARGS"
-exec /bin/sh -c "$last"
-""")
-        self.ssh.chmod(0o700)
-        self.env = dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ["PATH"],
-                        ARGS=str(self.base / "args"), HOME=str(self.base))
+        self.stub = self.base / "peer.py"
+        self.env = dict(os.environ, TEST_ROOT=str(self.base), PYTHONPATH=str(SCRIPTS),
+                        HOME=str(self.base), USERPROFILE=str(self.base))
 
     def cli(self, root, script, *args, payload="", ok=True):
-        r = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *args],
-                           input=payload, text=True, capture_output=True, timeout=15,
+        entry = [__file__, "--client"] if script == "sync.py" else [str(SCRIPTS / script)]
+        r = subprocess.run([sys.executable, "-B", *entry, *args],
+                           input=payload, encoding="utf-8", capture_output=True, timeout=15,
                            env=dict(self.env, PERSONAL_MENTOR_HOME=str(root)))
         if not ok:
             self.assertNotEqual(r.returncode, 0, r.stdout)
@@ -49,8 +66,8 @@ exec /bin/sh -c "$last"
 
     def sync(self, *args, pair=None, ok=True, host="test-peer"):
         left, right = pair or (self.a, self.b)
-        return self.cli(left, "sync.py", host, "--remote-skill", str(SCRIPTS.parent),
-                        "--remote-home", str(right), *args, ok=ok)
+        return self.cli(left, "sync.py", host, "--remote-skill", "/Skill directory",
+                        "--remote-home", "/" + right.name, *args, ok=ok)
 
     def apply(self, *args, pair=None):
         preview = self.sync(*args, pair=pair)
@@ -72,8 +89,9 @@ exec /bin/sh -c "$last"
         return self.cli(root, "learner_profile.py", "read", "--all")
 
     def test_preview_no_writes_and_scoped_two_way_idempotence(self):
+        asset = b"\0\xff\r\n\n\x1a" * 50000
         self.write(self.a, "NOTES.md", "local")
-        self.write(self.a, "topics/网络/assets/a.png", b"\0\xff" * 100000)
+        self.write(self.a, "topics/网络/assets/a.png", asset)
         self.write(self.a, "learning-records/0001-test.md", "record")
         self.write(self.b, "topics/网络/lessons/0001-a.html", "remote")
         for name in ("system/update-state.json", ".ssh/config", "topics/x/private.key",
@@ -86,7 +104,7 @@ exec /bin/sh -c "$last"
             self.assertFalse((root / "backups").exists())
         self.apply()
         self.assertEqual((self.a / "topics/网络/lessons/0001-a.html").read_text(), "remote")
-        self.assertEqual((self.b / "topics/网络/assets/a.png").read_bytes(), b"\0\xff" * 100000)
+        self.assertEqual((self.b / "topics/网络/assets/a.png").read_bytes(), asset)
         self.assertFalse((self.b / "topics/x").exists())
         self.assertFalse((self.b / "system").exists())
         self.assertFalse((self.b / ".ssh").exists())
@@ -98,17 +116,31 @@ exec /bin/sh -c "$last"
         self.assertEqual(snapshots, [self.cli(r, "data.py", "history") for r in (self.a, self.b)])
 
     def test_empty_peer_and_remote_shell_quoting(self):
-        peer = self.base / "other user's $(false); files"
+        peer = self.base / "other user's $(false); 学习"
         self.write(self.a, "NOTES.md", "ok")
         self.sync(pair=(self.a, peer))
         self.assertFalse(peer.exists())
         self.apply(pair=(self.a, peer))
         self.assertEqual((peer / "NOTES.md").read_text(), "ok")
-        flags = (self.base / "args").read_text()
+        flags = (self.base / "args").read_text(encoding="utf-8")
         for flag in ("-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oForwardAgent=no"):
             self.assertIn(flag, flags)
         for host in ("x;whoami", "user@-x", "x y", "-oProxyCommand=true"):
             self.sync(host=host, ok=False)
+        for option in ("--remote-home", "--remote-skill"):
+            self.assertIn("absolute POSIX", self.sync(option, r"C:\local", ok=False))
+
+    def test_timeout_interrupts_blocked_pipe(self):
+        with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            import sync
+
+        def wait_for_peer(args, command, replica, peer):
+            peer.stdout.read()
+
+        command = [sys.executable, "-B", "-c", "import time; time.sleep(5)"]
+        with patch.object(sync, "TIMEOUT", 0.05), patch.object(sync, "exchange", wait_for_peer):
+            with self.assertRaisesRegex(TimeoutError, "timed out"):
+                sync.connect(None, command, None)
 
     def test_expired_token_and_conflicting_text(self):
         self.write(self.a, "NOTES.md", "a")
@@ -237,7 +269,7 @@ exec /bin/sh -c "$last"
             self.assertEqual((new["node"], new["version"]), (row["node"], 1))
         finally:
             db.close()
-        self.ssh.write_text('#!/bin/sh\necho \'{"version":1}\'\n')
+        self.stub.write_text('print(\'{"version":1}\')\n', encoding="utf-8")
         self.assertIn("Update both peers", self.sync(ok=False))
 
     def test_erasure_does_not_spread_to_other_skills_on_same_task(self):
@@ -279,11 +311,13 @@ exec /bin/sh -c "$last"
         self.assertEqual(json.loads((self.a / path).read_bytes()), plan)
 
     def test_colliding_names_and_unsafe_paths(self):
+        from tests.link_fixture import make_link
+
         self.write(self.a, "topics/X/Notes.md", "a")
         self.write(self.b, "topics/x/notes.md", "b")
         self.assertIn("collision", self.sync(ok=False))
-        (self.a / "topics/X/link.md").symlink_to(self.b / "topics/x/notes.md")
-        self.assertIn("symbolic link", self.sync(ok=False))
+        make_link(self.a / "topics/X/link", self.b / "topics/x")
+        self.assertIn("symlinked data directory", self.sync(ok=False))
 
     def test_interrupted_ack_and_safe_retry(self):
         self.write(self.a, "NOTES.md", "a")
@@ -291,18 +325,16 @@ exec /bin/sh -c "$last"
         self.write(self.a, "NOTES.md", "b")
         self.write(self.b, "topics/x/MISSION.md", "c")
         token = self.sync()["token"]
-        original = self.drop_receipt()
+        self.drop_receipt()
         self.assertIn("may have committed", self.sync("--apply", token, ok=False))
         self.assertEqual((self.b / "NOTES.md").read_text(), "b")
         self.assertFalse((self.a / "topics/x/MISSION.md").exists())
-        self.ssh.write_text(original)
+        self.stub.unlink()
         self.apply()
         self.assertEqual((self.a / "topics/x/MISSION.md").read_text(), "c")
 
     def drop_receipt(self):
-        original = self.ssh.read_text()
-        code = """import os,sys
-sys.path.insert(0, sys.argv[1])
+        self.stub.write_text("""import os
 import sync
 orig = sync.send
 def drop(out, value):
@@ -310,13 +342,8 @@ def drop(out, value):
         os._exit(1)
     orig(out, value)
 sync.send = drop
-os.environ['PERSONAL_MENTOR_HOME'] = sys.argv[2]
-sys.argv = ['sync.py','--serve']
 sync.main()
-"""
-        self.ssh.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-B", "-c", code,
-                                                          str(SCRIPTS), str(self.b)]) + "\n")
-        return original
+""", encoding="utf-8")
 
     def test_edit_after_lost_receipt_is_never_superseded_by_previous_choice(self):
         self.write(self.a, "NOTES.md", "start")
@@ -325,9 +352,9 @@ sync.main()
         self.write(self.b, "NOTES.md", "B")
         choice = ("--choose", "remote", "NOTES.md")
         token = self.sync(*choice)["token"]
-        original = self.drop_receipt()
+        self.drop_receipt()
         self.assertIn("may have committed", self.sync(*choice, "--apply", token, ok=False))
-        self.ssh.write_text(original)
+        self.stub.unlink()
         self.write(self.a, "NOTES.md", "newer offline work")
         preview = self.sync()
         self.assertEqual(preview["conflicts"][0]["name"], "NOTES.md")
@@ -335,22 +362,23 @@ sync.main()
         self.assertEqual((self.a / "NOTES.md").read_text(), "newer offline work")
 
     def test_diff_truncation_and_first_pair_conflicting_facts(self):
-        self.write(self.a, "NOTES.md", "first")
-        self.write(self.b, "NOTES.md", "second\n" * 180)
+        name = Path("topics/网络/NOTES.md")
+        self.write(self.a, name, "first")
+        self.write(self.b, name, "second\n" * 180)
         self.patch(self.a, 0, facts={"same": fact("one")})
         self.patch(self.b, 0, facts={"same": fact("two")})
-        preview = self.sync("--diff", "NOTES.md")
+        preview = self.sync("--diff", str(name))
         self.assertTrue(preview["truncated"])
         self.assertEqual(len(preview["diff"]), 120)
         self.assertEqual(len(preview["conflicts"]), 2)
-        self.apply("--choose", "remote", "fact/same", "--choose", "local", "NOTES.md")
+        self.apply("--choose", "remote", "fact/same", "--choose", "local", str(name))
         self.assertEqual(self.profile(self.a)["facts"]["same"]["event"], "project:two")
-        self.assertEqual((self.b / "NOTES.md").read_text(), "first")
+        self.assertEqual((self.b / name).read_text(encoding="utf-8"), "first")
 
     def test_bad_protocol_unsafe_header_and_damaged_bytes(self):
         import hashlib
         self.write(self.a, "NOTES.md", "untouched")
-        self.ssh.write_text('#!/bin/sh\necho \'{"version":999}\'\n')
+        self.stub.write_text('print(\'{"version":999}\')\n', encoding="utf-8")
         self.assertIn("Incompatible", self.sync(ok=False))
         name = "topics/../NOTES.md"
         node = "1" * 32
@@ -359,10 +387,15 @@ sync.main()
         header = dict(version=2, stamp="0"*64, rows={key: row}, order=[], removed=[], node=node)
 
         def send(payload):
-            self.ssh.write_text("#!/bin/sh\nprintf '%s' " + shlex.quote(json.dumps(header) + "\n" + payload)
-                                + "\ncat >/dev/null\n")
+            response = (json.dumps(header) + "\n" + payload).encode()
+            self.stub.write_text(f"import sys\nsys.stdout.buffer.write({response!r})\n"
+                                 "sys.stdout.flush()\nsys.stdin.buffer.read()\n", encoding="utf-8")
         send("")
         self.assertIn("Invalid sync entry", self.sync(ok=False))
+        header["rows"] = {hashlib.sha256(path.encode()).hexdigest(): dict(row, name=path)
+                          for path in ("topics/a/MISSION.md", "topics/a/mission.md")}
+        send("")
+        self.assertIn("collision", self.sync(ok=False))
         row["name"] = "topics/a/MISSION.md"
         header["rows"] = {hashlib.sha256(row["name"].encode()).hexdigest(): row}
         send(json.dumps(dict(name=row["name"], size=3)) + "\nbad")
@@ -409,3 +442,7 @@ sync.main()
         finally:
             db.close()
         self.assertIn("Corrupt sync index", self.sync(ok=False))
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--client"]:
+    run_client()

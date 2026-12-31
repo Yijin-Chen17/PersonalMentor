@@ -4,6 +4,8 @@
 
 ## 正常读写
 
+命令输出、快照和同步中的相对路径统一用 `/`，例如 `topics/上传/MISSION.md`。Windows 下避免设备名、冒号和以空格或点结尾的文件名。[跨平台文件处理](../scripts/portable.py)会拒绝受管路径内的符号链接和目录联接。
+
 - 画像和教学反馈仍用[画像命令](learner-profile.md)，路线用[路线命令](learning-paths.md)。读旧档不转换。第一次实际修改时自动备份、迁移并校验。不要直接编辑 JSON、`backups/` 或数据库。与旧版共用档案时先在新版完成迁移，日常写入尽量统一使用新版。
 - 只有互不依赖的新表现或反馈可以用画像的 `apply --append` 合并过期版本。复测、迁移、引用结果、改自述、改判断和遗忘等均须按最新版本提交。遇到冲突重读、核对来源，不要只改版本号重发。用户明确偏好优先，互相矛盾且无法判断先后时问一个问题。
 - 路线调序或编辑不同步骤可用 `apply 主题 --merge`，带上原始路线版本和自己改过的完整步骤。缺少共同版本、同一步或焦点有分歧时保留双方意见，结合用户最新意图再决定。验收和重开仍用最新版本。
@@ -16,6 +18,15 @@ python3 -B "$D" get 'topics/上传/MISSION.md'
 python3 -B "$D" put 'topics/上传/MISSION.md' --expected "$expected" < "$draft"
 python3 -B "$D" create retry-order < "$record"
 python3 -B "$D" create retry-order --topic 上传 < "$lesson"
+```
+
+Windows PowerShell 使用 UTF-8 管道，脚本路径和环境变量按当前安装位置设置。下例中的 `$draft` 是已获准写入的 UTF-8 文本文件，`$expected` 来自上一次读取。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$D = Join-Path $SKILL_DIR 'scripts\data.py'
+py -3 -B $D get 'topics/上传/MISSION.md'
+Get-Content -LiteralPath $draft -Encoding UTF8 -Raw | py -3 -B $D put 'topics/上传/MISSION.md' --expected $expected
 ```
 
 ## 检查、备份与恢复

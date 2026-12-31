@@ -1,0 +1,2 @@
+# The updater verifies installed Skill files against their Git blob IDs.
+skills/** text=auto eol=lf

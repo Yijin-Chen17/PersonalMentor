@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.link_fixture import make_link
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-mentor/scripts"
 
 
@@ -29,7 +31,7 @@ class MemoryTest(unittest.TestCase):
 
     def cli(self, *args, script="memory", payload="", ok=True):
         p = subprocess.run([sys.executable, "-B", str(SCRIPTS / (script + ".py")), *args],
-                           input=payload, text=True, capture_output=True, env=self.env, timeout=10)
+                           input=payload, encoding="utf-8", capture_output=True, env=self.env, timeout=10)
         if not ok:
             self.assertNotEqual(p.returncode, 0, p.stdout)
             self.assertNotIn("Traceback", p.stderr)
@@ -43,7 +45,7 @@ class MemoryTest(unittest.TestCase):
     def write(self, path, text):
         dest = self.root / path
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        dest.write_bytes(text.encode("utf-8"))
         return dest
 
     def test_read_only_empty_root(self):
@@ -95,9 +97,9 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(self.cli("search", "理解")["total"], 1)
         self.assertEqual(self.cli("search", "协议")["total"], 0)
         self.assertEqual(self.cli("archive")["total"], 3)
-        self.assertEqual(self.cli("source", "learning-records/0001-old.md")["text"], old.read_text())
+        self.assertEqual(self.cli("source", "learning-records/0001-old.md")["text"], old.read_text(encoding="utf-8"))
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
-        mission.write_text("重新学习协议")
+        mission.write_text("重新学习协议", encoding="utf-8")
         self.assertEqual(self.cli("search", "协议")["total"], 2)
 
     def test_resolved_issue_does_not_remain_a_current_mistake(self):
@@ -176,7 +178,7 @@ class MemoryTest(unittest.TestCase):
             old=dict(fact("old", performance=performance("上传")), text="图像"),
             new=dict(fact("new", performance=performance("页面")), text="考试")))
         model = self.root.parent / "terms.vec"
-        model.write_text("3 2\n图片 1 0\n图像 1 0.1\n考试 0 1\n")
+        model.write_text("3 2\n图片 1 0\n图像 1 0.1\n考试 0 1\n", encoding="utf-8")
         self.cli("index", str(model))
         result = self.cli("search", "图片", "--semantic")["items"]
         self.assertEqual([r["source"] for r in result], ["fact/old"])
@@ -232,23 +234,24 @@ class MemoryTest(unittest.TestCase):
         self.write(name, "网络 private-learning-data")
         self.assertEqual(self.cli("search", "连接", "--semantic")["retrieval"], "fallback")
         model = self.root.parent / "test.vec"
-        model.write_text("3 2\n连接 1 0\n网络 1 0.1\n考试 0 1\n")
+        model.write_text("3 2\n连接 1 0\n网络 1 0.1\n考试 0 1\n", encoding="utf-8")
         self.assertEqual(self.cli("index", str(model))["words"], 3)
         self.assertEqual(self.cli("search", "连接")["total"], 0)
         self.assertEqual(self.cli("search", "连接", "--semantic")["items"][0]["match"], "semantic")
         self.assertEqual(self.cli("search", "考试", "--semantic")["total"], 0)
         index = self.root / "system/vocabulary.sqlite3"
         self.assertNotIn(b"private-learning-data", index.read_bytes())
-        self.assertEqual(index.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(index.stat().st_mode & 0o777, 0o600)
         old = index.read_bytes()
-        model.write_text("2 2\n网络 1 nan\n")
+        model.write_text("2 2\n网络 1 nan\n", encoding="utf-8")
         self.cli("index", str(model), ok=False)
         self.assertEqual(index.read_bytes(), old)
         index.write_bytes(b"corrupt")
         result = self.cli("search", "网络", "--semantic")
         self.assertEqual(result["retrieval"], "fallback")
         self.assertEqual(result["total"], 1)
-        model.write_text("1 2\n网络 1 0\n")
+        model.write_text("1 2\n网络 1 0\n", encoding="utf-8")
         self.assertEqual(self.cli("index", str(model))["words"], 1)
         self.assertEqual(self.cli("search", "连接", "--semantic")["retrieval"], "fallback")
 
@@ -257,6 +260,6 @@ class MemoryTest(unittest.TestCase):
             self.cli("source", source, ok=False)
         self.cli("task", "../other", ok=False)
         self.root.mkdir(exist_ok=True)
-        (self.root / "learning-records").symlink_to(self.root.parent)
+        make_link(self.root / "learning-records", self.root.parent)
         self.cli("search", "隐私", ok=False)
         self.cli("source", "learning-records/x.md", ok=False)

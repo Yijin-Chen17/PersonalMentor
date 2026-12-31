@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.link_fixture import make_link
+
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-mentor/scripts"
 
@@ -37,7 +39,7 @@ class DataTest(unittest.TestCase):
     def run_cli(self, *args, payload=None, script="data.py", ok=True):
         text = payload if isinstance(payload, str) else json.dumps(payload)
         p = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
-                           input=text, env=self.env, text=True, capture_output=True)
+                           input=text, env=self.env, encoding="utf-8", capture_output=True)
         if not ok:
             self.assertNotEqual(p.returncode, 0, p.stdout)
             self.assertNotIn("Traceback", p.stderr)
@@ -74,7 +76,8 @@ class DataTest(unittest.TestCase):
         self.assertEqual(history["snapshots"][-1]["reason"], "migration")
         self.assertEqual(self.run_cli("migrate")["version"], 1)
         self.assertEqual(history, self.run_cli("history"))
-        self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
 
     def test_old_writer_cannot_attach_stale_feedback_to_replaced_result(self):
         self.legacy()
@@ -181,7 +184,7 @@ class DataTest(unittest.TestCase):
         self.run_cli("restore", snap, "--apply", preview["token"], ok=False)
         partial = self.run_cli("restore", snap, "--file", "learner.json")
         self.run_cli("restore", snap, "--file", "learner.json", "--apply", partial["token"])
-        self.assertEqual((self.root / "NOTES.md").read_text(), "note")
+        self.assertEqual((self.root / "NOTES.md").read_text(encoding="utf-8"), "note")
         self.assertEqual(set(self.profile()["facts"]), {"a"})
 
     def test_restore_corrupt_live_and_reject_corrupt_snapshot(self):
@@ -273,7 +276,7 @@ class DataTest(unittest.TestCase):
         for name in ("../x.md", "topics/../x.md", "topics/a/SKILL.md", "system/test.md", "/tmp/file.md"):
             self.run_cli("put", name, "--expected", "absent", payload="text", ok=False)
         self.root.mkdir(exist_ok=True)
-        (self.root / "topics").symlink_to(self.root.parent)
+        make_link(self.root / "topics", self.root.parent)
         self.run_cli("check", ok=False)
 
     def test_rollback_after_failure_or_abrupt_exit(self):
@@ -291,7 +294,7 @@ storage.replace = fail
 root = profile.data_root()
 with storage.lock(root, write=True):
     profile.persist(root, {{}}, reason='migration')
-"""], cwd=SCRIPTS, env=self.env, text=True, capture_output=True)
+"""], cwd=SCRIPTS, env=self.env, encoding="utf-8", capture_output=True)
             self.assertNotEqual(proc.returncode, 0)
             if proc.returncode == 42:
                 self.assertIn("Interrupted", self.run_cli("check", ok=False))

@@ -1,7 +1,7 @@
 """Logical learning records, device clocks and manual two-way reconciliation."""
 
 import json
-from pathlib import Path
+from pathlib import PurePosixPath
 import re
 import socket
 import unicodedata
@@ -26,10 +26,11 @@ ENTRY = re.compile(r"(fact|view|teaching)/([\w-]{1,64})")
 
 
 def document(name):
-    return (storage.managed(name) and Path(name).name.casefold() != "agents.md" and
+    path = PurePosixPath(name)
+    return (storage.managed(name) and path.name.casefold() != "agents.md" and
             (name == "NOTES.md" or data.route(name)
              or (name.startswith("learning-records/") and name.endswith(".md"))
-             or (name.startswith("topics/") and Path(name).suffix.lower() in ASSETS)))
+             or (name.startswith("topics/") and path.suffix.lower() in ASSETS)))
 
 
 def canonical(value):

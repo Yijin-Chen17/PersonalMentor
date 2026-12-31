@@ -1,13 +1,11 @@
 """Deterministic calendar replay and multi-device lifecycle exercises."""
 
 from datetime import date, timedelta
-import sys
 from pathlib import Path
 import tempfile
 
-from .common import SCRIPTS, call, require, write
+from .common import call, require, write
 
-sys.path.insert(0, str(SCRIPTS))
 import review
 import sync_model
 import teaching

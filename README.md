@@ -199,6 +199,8 @@ python3 -B -m evals full
 
 教学规则变化时，可用 `python3 -B -m evals prepare` 生成独立场景，交给现有 Codex Agent 按需作答和复核。不自动调用模型 API。未评审时 full 会明确显示 pending。详见[评估方案及严格验收命令](docs/evaluation.md)和[行为用例](evals/behavior.jsonl)。
 
+连续带练可用 `python3 -B -m evals dialogue prepare` 启动[多轮教学评估](docs/multi-turn.md)。在同一条导师对话中逐轮测试，核对换讲法、撤提示、独立变式、原任务验收和暂停恢复。
+
 **发布稳定版**　同步修改 [VERSION](skills/personal-mentor/VERSION)、[更新日志](skills/personal-mentor/CHANGELOG.md) 和安装命令中的版本号。测试通过后，从同一提交创建 `vX.Y.Z` 标签并发布为 GitHub 最新正式 Release，正文写入本版变化。仅推送 `main` 或创建标签不会触发更新提醒。
 
 ## 许可

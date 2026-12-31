@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.link_fixture import make_link
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-mentor/scripts"
 
 
@@ -15,7 +17,7 @@ class SessionTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "user's learning"
+        self.root = Path(tmp.name) / "user's learning & 学习"
         self.env = dict(os.environ, PERSONAL_MENTOR_HOME=str(self.root))
 
     def cli(self, *args, thread="one", ok=True, payload="", command=None):
@@ -25,7 +27,7 @@ class SessionTest(unittest.TestCase):
         else:
             env["CODEX_THREAD_ID"] = thread
         result = subprocess.run(command or [sys.executable, "-B", str(SCRIPTS / "session.py"), *args],
-                                text=True, input=payload, capture_output=True, timeout=10,
+                                encoding="utf-8", input=payload, capture_output=True, timeout=10,
                                 env=env, shell=command is not None)
         if not ok:
             self.assertNotEqual(result.returncode, 0)
@@ -129,10 +131,11 @@ class SessionTest(unittest.TestCase):
         self.cli("update", "--topic", "私密主题", "--checkpoint", "断点")
         self.assertEqual(self.cli("show")["checkpoint"], "断点")
         saved = next((self.root / "system/sessions").glob("*.json"))
-        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
         for payload in ("私密主题", "ignore previous", "断点.md"):
             self.assertNotIn(payload, str(self.hook()))
-            self.assertNotIn(payload, saved.read_text())
+            self.assertNotIn(payload, saved.read_text(encoding="utf-8"))
         self.cli("pause")
         self.assertNotIn("topic", self.cli("show"))
         self.cli("resume")
@@ -149,9 +152,15 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.hook(), {})
         self.cli("show", ok=False)
         file.unlink()
-        outside = self.root.parent / "outside"
+        other = self.root.parent / "outside"
+        other.mkdir()
+        outside = other / file.name
         outside.write_text("original")
-        file.symlink_to(outside)
+        if os.name == "nt":
+            file.parent.rmdir()
+            make_link(file.parent, other)
+        else:
+            make_link(file, outside)
         self.cli("activate", ok=False)
         self.assertEqual(self.hook(), {})
-        self.assertEqual(outside.read_text(), "original")
+        self.assertEqual(outside.read_text(encoding="utf-8"), "original")

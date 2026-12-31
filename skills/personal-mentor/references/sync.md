@@ -6,7 +6,9 @@
 
 两端都需有支持同步协议 2 的导师源码及 Python 3.8+。协议 2 可区分同一任务的教学反馈和不同能力的学习证据。旧端会在比对时被拒绝，更新两端后重试，保留原有设备标识、版本计数和本机备份库。
 
-发起端使用系统 OpenSSH，沿用已验证主机的非交互登录。对端默认执行 `~/.agents/skills/personal-mentor/scripts/sync.py`，可用 `--remote-skill` 指定 Skill 目录绝对路径。两端各自使用 `PERSONAL_MENTOR_HOME` 或默认 `~/.personal-mentor`，可用 `--remote-home` 明确指定远端数据目录绝对路径。不要把业务项目或安装目录当成数据目录。
+Windows、macOS 和 Linux 都能发起同步。发起端使用系统 OpenSSH，沿用已验证主机的非交互登录。对端需提供 POSIX shell 和 `python3`，如 macOS 或 Linux。两台电脑中只有一台运行 Windows 时，从 Windows 发起即可双向合并。
+
+对端默认执行 `~/.agents/skills/personal-mentor/scripts/sync.py`，可用 `--remote-skill` 指定 Skill 目录绝对路径。两端各自使用 `PERSONAL_MENTOR_HOME` 或默认 `~/.personal-mentor`，可用 `--remote-home` 明确指定远端数据目录绝对路径。这两个选项都使用远端的 `/...` 路径，冲突条目名也保留 `/`。不要把业务项目或安装目录当成数据目录。
 
 ```sh
 S="$SKILL_DIR/scripts/sync.py"
@@ -14,6 +16,13 @@ python3 -B "$S" laptop
 python3 -B "$S" laptop --diff 'topics/网络/NOTES.md'
 python3 -B "$S" laptop --choose remote 'topics/网络/NOTES.md'
 python3 -B "$S" laptop --choose remote 'topics/网络/NOTES.md' --apply "$token"
+```
+
+在 Windows PowerShell 中，先将 `$SKILL_DIR` 设为实际安装目录，按以下示例预览。其余命令也将 `python3` 换为 `py -3` 或本机的 Python 3 命令。
+
+```powershell
+$S = Join-Path $SKILL_DIR 'scripts\sync.py'
+py -3 -B $S laptop
 ```
 
 1. 先运行不带选项的比对命令。告知用户两边各自会写入、删除、清理历史的条目和冲突。recheck 列出需要重新核实关联证据的条目。new_removal_markers 表示会影响历史副本的新遗忘标记数。local 永远是发起端，remote 是目标端。预览只收取对端清单，涉及文件名、条目 ID 和摘要。不要输出无关的个人数据。只要求比对时到此停止。

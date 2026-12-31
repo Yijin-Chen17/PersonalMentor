@@ -4,16 +4,18 @@ import argparse
 import difflib
 from itertools import islice
 import json
-from pathlib import Path
+from pathlib import PurePosixPath
 import re
 import shlex
 import signal
 import subprocess
 import sys
+import threading
 
 sys.dont_write_bytecode = True
 
 import learner_profile as profile
+import portable
 import profile_format as fmt
 import storage
 import sync_model as model
@@ -21,6 +23,7 @@ from storage import check, digest
 
 
 LIMIT = 64 * 1024 * 1024
+TIMEOUT = 180
 
 
 def send(out, value):
@@ -87,10 +90,11 @@ def serve(replica):
 def ssh_command(args):
     check(args.host and re.fullmatch(r"(?:[\w][\w.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.host),
           "Specify a trusted SSH host alias or user@host")
+    # The SSH command runs under the peer's POSIX shell, even on a Windows client.
     for path in (args.remote_home, args.remote_skill):
-        check(path is None or (Path(path).is_absolute() and path.isprintable()),
-              "Use absolute remote paths")
-    script = (shlex.quote(str(Path(args.remote_skill) / "scripts/sync.py")) if args.remote_skill
+        check(path is None or (PurePosixPath(path).is_absolute() and path.isprintable()),
+              "Use absolute POSIX paths on the SSH peer")
+    script = (shlex.quote(str(PurePosixPath(args.remote_skill) / "scripts/sync.py")) if args.remote_skill
               else '"$HOME/.agents/skills/personal-mentor/scripts/sync.py"')
     prefix = ("env PERSONAL_MENTOR_HOME=" + shlex.quote(args.remote_home) + " "
               if args.remote_home else "")
@@ -115,13 +119,13 @@ def diff(name, local, remote):
 def exchange(args, command, replica, peer):
     stream, out = peer.stdout, peer.stdin
     left, right = replica.header, receive(stream)
-    choices = {name: side for side, name in args.choose}
+    choices = {storage.relative_name(name): side for side, name in args.choose}
     check(len(choices) == len(args.choose), "Choose one side per conflict")
     plan = model.reconcile(left, right, choices)
     report = dict(host=args.host, local=model.preview(left, plan), remote=model.preview(right, plan),
                   conflicts=plan["conflicts"], choices=choices, recheck=plan["recheck"])
     if args.diff:
-        name = args.diff
+        name = storage.relative_name(args.diff)
         check(any(c["name"] == name for c in plan["conflicts"]), "Not a current conflict")
         send(out, dict(action="diff", name=name, left=left, choices=choices))
         row = right["rows"][model.identity(name)]
@@ -149,7 +153,33 @@ def exchange(args, command, replica, peer):
 
 
 def timeout(*_):
-    raise TimeoutError("SSH sync timed out. Preview again before retrying.")
+    raise TimeoutError("SSH sync timed out. The peer may have committed. Preview again before retrying.")
+
+
+def connect(args, command, replica):
+    # Windows has no SIGALRM. Killing the SSH process also releases a blocked
+    # pipe read/write, without interrupting a local SQLite transaction.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
+        expired = threading.Event()
+
+        def disconnect():
+            expired.set()
+            peer.kill()
+
+        timer = threading.Timer(TIMEOUT, disconnect)
+        timer.start()
+        try:
+            result = exchange(args, command, replica, peer)
+            peer.stdin.close()
+            check(peer.wait(timeout=15) == 0, "SSH session failed. Preview again.")
+            return result
+        finally:
+            timer.cancel()
+            timer.join()
+            if peer.poll() is None:
+                peer.kill()
+            if expired.is_set():
+                timeout()
 
 
 def main():
@@ -163,25 +193,20 @@ def main():
     action.add_argument("--diff", metavar="CONFLICT")
     action.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = cli.parse_args()
-    signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(180)
     if args.serve:
         check(sys.argv[1:] == ["--serve"], "Invalid peer invocation")
+        if hasattr(signal, "SIGALRM"):
+            signal.signal(signal.SIGALRM, timeout)
+            signal.alarm(TIMEOUT)
         return serve(model.Replica(profile.data_root()))
     command = ssh_command(args)
     replica = model.Replica(profile.data_root())
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as peer:
-        try:
-            result = exchange(args, command, replica, peer)
-            peer.stdin.close()
-            check(peer.wait(timeout=15) == 0, "SSH session failed. Preview again.")
-        finally:
-            if peer.poll() is None:
-                peer.kill()
+    result = connect(args, command, replica)
     print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         main()
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError,

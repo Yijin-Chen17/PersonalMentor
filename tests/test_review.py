@@ -38,7 +38,7 @@ class ReviewTest(unittest.TestCase):
     def cli(self, *args, patch=None, ok=True):
         script = "learner_profile.py" if patch is not None or args[:1] == ("progress",) else "review.py"
         proc = subprocess.run(
-            [sys.executable, "-B", str(SCRIPTS / script), *args], capture_output=True, text=True,
+            [sys.executable, "-B", str(SCRIPTS / script), *args], capture_output=True, encoding="utf-8",
             input=json.dumps(patch), env=dict(os.environ, PERSONAL_MENTOR_HOME=str(self.root)))
         if not ok:
             self.assertNotEqual(proc.returncode, 0)

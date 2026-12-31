@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 
 import learner_profile as profile
 import mastery
+import portable
 import storage
 
 
@@ -162,6 +163,7 @@ def run():
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         print(json.dumps(run(), ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError, storage.sqlite3.Error) as exc:

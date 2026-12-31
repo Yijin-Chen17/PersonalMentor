@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 
 import learner_profile as profile
 import learning_path
+import portable
 import profile_format as fmt
 import storage
 from storage import CORE, META, check
@@ -157,11 +158,12 @@ def main():
         sub.add_parser(name)
     back = sub.add_parser("restore")
     back.add_argument("number", type=int)
-    back.add_argument("--file", help="Optional single file. Profile and metadata are paired.")
+    back.add_argument("--file", type=storage.relative_name,
+                      help="Optional single file. Profile and metadata are paired.")
     back.add_argument("--apply", metavar="PREVIEW_TOKEN")
     for name in ("get", "put", "forget"):
         cmd = sub.add_parser(name)
-        cmd.add_argument("file")
+        cmd.add_argument("file", type=storage.relative_name)
         if name == "put":
             cmd.add_argument("--erase-history", action="store_true",
                              help="Forget historical versions of this document")
@@ -220,6 +222,7 @@ def main():
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         print(json.dumps(main(), ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, storage.sqlite3.Error) as exc:

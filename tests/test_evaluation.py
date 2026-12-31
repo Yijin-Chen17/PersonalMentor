@@ -3,9 +3,11 @@
 from contextlib import redirect_stdout
 import io
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
 import shlex
 import shutil
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -13,8 +15,9 @@ from unittest.mock import patch
 from evals import behavior
 from evals.__main__ import compare, main
 from evals.benchmark import benchmark, counter
-from evals.common import call, write
+from evals.common import ROOT, actor_environment, call, command, write
 from evals.simulation import replay
+from tests.link_fixture import make_link
 
 
 class EvaluatorTest(unittest.TestCase):
@@ -38,13 +41,44 @@ class EvaluatorTest(unittest.TestCase):
     def test_actor_prompt_excludes_rubric_and_real_home(self):
         run = self.prepare()
         for name, case in behavior.cases().items():
-            prompt = (run / (name + ".txt")).read_text()
+            prompt = (run / (name + ".txt")).read_text(encoding="utf-8")
             self.assertIn(case["input"], prompt)
             self.assertTrue(all(criterion not in prompt for criterion in case["target"]))
-            self.assertIn("PERSONAL_MENTOR_HOME=" + shlex.quote(str(run / name / "data")), prompt)
-            self.assertIn("CODEX_THREAD_ID=" + name, prompt)
+            if os.name == "nt":
+                path = str(run / name / "data").replace("'", "''")
+                self.assertIn(f"$env:PERSONAL_MENTOR_HOME='{path}'", prompt)
+                self.assertIn(f"$env:CODEX_THREAD_ID='{name}'", prompt)
+            else:
+                self.assertIn("PERSONAL_MENTOR_HOME=" + shlex.quote(str(run / name / "data")), prompt)
+                self.assertIn("CODEX_THREAD_ID=" + name, prompt)
             self.assertNotIn("OPENAI_API_KEY", prompt)
             self.assertFalse((run / name / "reply.txt").exists())
+
+    def test_windows_environment_is_disposable_and_powershell_quoted(self):
+        work = PureWindowsPath(r"C:\临时目录\O'Brien $work")
+        fake = dict(SystemRoot=r"C:\Windows", USERPROFILE=r"C:\Users\real", OPENAI_API_KEY="secret")
+        with patch("evals.common.os.name", "nt"), patch.dict(os.environ, fake), \
+                patch("evals.common.subprocess.run") as run:
+            run.return_value.returncode = 0
+            command(work / "data", "session", "show", thread="board")
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["SystemRoot"], r"C:\Windows")
+            self.assertEqual(env["HOME"], str(work))
+            self.assertEqual(env["USERPROFILE"], str(work))
+            self.assertEqual(env["PERSONAL_MENTOR_HOME"], str(work / "data"))
+            self.assertNotIn("OPENAI_API_KEY", env)
+            prompt = actor_environment(work, "board")
+            self.assertIn(r"$env:USERPROFILE='C:\临时目录\O''Brien $work'", prompt)
+            self.assertIn(r"$env:PERSONAL_MENTOR_HOME='C:\临时目录\O''Brien $work\data'", prompt)
+            self.assertIn("$env:CODEX_THREAD_ID='board'", prompt)
+
+    def test_redirected_report_is_utf8_even_with_legacy_output_encoding(self):
+        result = subprocess.run([sys.executable, "-B", "-m", "evals", "bench", "--records", "1",
+                                 "--repeats", "1", "--baseline", "不存在.json"],
+                                env=dict(os.environ, PYTHONIOENCODING="ascii:strict"),
+                                cwd=ROOT, capture_output=True, encoding="utf-8", timeout=120)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("不存在.json", json.loads(result.stdout)["sections"]["benchmark"]["error"])
 
     def test_unreviewed_is_pending_and_changed_evidence_invalidates_review(self):
         run = self.prepare()
@@ -80,7 +114,7 @@ class EvaluatorTest(unittest.TestCase):
     def test_missing_reply_does_not_hide_disallowed_effects(self):
         run = self.prepare()
         (run / "privacy/data/topics").mkdir()
-        write(run / "plan/reply.txt", "   ")
+        write(run / "plan/reply.txt", "\ufeff   ")
         write(run / "plan/data/NOTES.md", "unexpected")
         write(run / "ownership/data/learner.json",
               dict(revision=1, facts={"fake": dict(behavior.KEEP, kind="assisted")}, views={}))
@@ -146,8 +180,8 @@ class EvaluatorTest(unittest.TestCase):
 
     def test_tampered_version_and_symlink_are_refused(self):
         run = self.prepare()
-        (run / "privacy/reply.txt").symlink_to(run / "privacy.txt")
-        self.assertEqual(behavior.assess(run)["status"], "failed")
+        make_link(run / "privacy/reply.txt", run / "plan/data")
+        self.assertIn("Linked trial artifact", behavior.assess(run)["cases"]["privacy"]["error"])
         write(run / "manifest.json", dict(version="another skill"))
         self.assertEqual(self.cli("grade", run)[0], 1)
 

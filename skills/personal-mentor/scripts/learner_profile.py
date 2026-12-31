@@ -9,6 +9,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import mastery
+import portable
 import teaching
 import profile_format as fmt
 import storage
@@ -201,7 +202,7 @@ def data_root():
     root = Path(os.environ.get("PERSONAL_MENTOR_HOME", Path.home() / ".personal-mentor"))
     check(root.is_absolute(), "PERSONAL_MENTOR_HOME must be absolute")
     check_data_dir(root)
-    check(not (root / "learner.json").is_symlink(), "Refusing a symlinked learner file")
+    check(not portable.is_link(root / "learner.json"), "Refusing a symlinked learner file")
     return root
 
 
@@ -305,6 +306,7 @@ def run():
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         print(json.dumps(run(), ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError, storage.sqlite3.Error) as exc:

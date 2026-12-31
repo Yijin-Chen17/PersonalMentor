@@ -11,6 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import learner_profile as profile
+import portable
 import storage
 from storage import check
 
@@ -49,18 +50,18 @@ def locate(root, state):
     if state["status"] != "active" or "topic" not in state:
         return result
     topics = root / "topics"
-    if topics.is_dir() and not topics.is_symlink():
+    if not portable.is_link(topics) and topics.is_dir():
         for folder in topics.iterdir():
-            if key(folder.name) != state["topic"] or folder.is_symlink() or not folder.is_dir():
+            if key(folder.name) != state["topic"] or portable.is_link(folder) or not folder.is_dir():
                 continue
             if not storage.managed(f"topics/{folder.name}/NOTES.md"):
                 break
             result["topic"] = folder.name
             directory = folder / "checkpoints"
-            if "checkpoint" in state and directory.is_dir() and not directory.is_symlink():
+            if "checkpoint" in state and not portable.is_link(directory) and directory.is_dir():
                 for file in directory.glob("*.md"):
-                    if (key(file.stem) == state["checkpoint"] and not file.is_symlink()
-                            and file.is_file() and storage.managed(str(file.relative_to(root)))):
+                    if (key(file.stem) == state["checkpoint"] and not portable.is_link(file)
+                            and file.is_file() and storage.managed(file.relative_to(root).as_posix())):
                         result["checkpoint"] = file.stem
                         break
             break
@@ -135,6 +136,21 @@ def hook(root, event):
     return dict(hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=hint))
 
 
+def hook_command():
+    script = str(Path(__file__).resolve())
+    home = str(profile.data_root()) if "PERSONAL_MENTOR_HOME" in os.environ else None
+    if os.name == "nt":
+        # Codex's default Windows command shell is cmd.exe. Quote every path,
+        # including ones with metacharacters but no spaces. Quotes do not
+        # protect against cmd's variable expansion.
+        for path in (sys.executable, script, home or ""):
+            check(not re.search(r'["%!\r\n]', path), "Unsafe path for a cmd.exe hook")
+        prefix = f'set "PERSONAL_MENTOR_HOME={home}" && ' if home else ""
+        return prefix + f'"{sys.executable}" -B "{script}" hook'
+    prefix = ["env", "PERSONAL_MENTOR_HOME=" + home] if home else []
+    return shlex.join(prefix + [sys.executable, "-B", script, "hook"])
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="command", required=True)
@@ -149,10 +165,7 @@ def main():
     update.add_argument("--reset-task", action="store_true")
     args = cli.parse_args()
     if args.command == "config":
-        prefix = (["env", "PERSONAL_MENTOR_HOME=" + str(profile.data_root())]
-                  if "PERSONAL_MENTOR_HOME" in os.environ else [])
-        command = shlex.join(prefix + [sys.executable, "-B", str(Path(__file__).resolve()), "hook"])
-        handler = dict(type="command", command=command, timeout=5)
+        handler = dict(type="command", command=hook_command(), timeout=5)
         return dict(hooks=dict(SessionStart=[dict(matcher="^(resume|compact)$", hooks=[handler])]))
     if args.command == "hook":
         try:
@@ -176,6 +189,7 @@ def main():
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         print(json.dumps(main(), ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, storage.sqlite3.Error) as exc:

@@ -37,7 +37,7 @@ description: "手动调用的个人导师。在学习、项目和调试中按需
 | 代码、调试、AI 协作、提示词评审或赶工 | 按[项目指导](references/project-mentoring.md)区分委托和本人贡献。 |
 | 判断学习深度或进度 | 按[能力与目标](references/mastery.md)用 progress 核对能力、情境和目标。委托重验收，日常练到能接手关键逻辑，深入学习练到独立实现。分清长期表现、目标和保持情况。 |
 | 规划、多阶段任务或已有 PATH.json | 按[学习路线](references/learning-paths.md)倒推成果，补前置后回到原任务。只要路线时不开课。 |
-| 卡住、反复出错或讲法无效 | 按[教学决策](references/teaching-decisions.md)诊断并调整帮助程度，依据下一次实际表现决定是否撤去提示。 |
+| 连续带练、卡住或讲法无效 | 按[教学决策](references/teaching-decisions.md)对照上一轮给过的提示和这次作答，决定换法、撤提示或回到原任务。 |
 | 复习、选练习 | 按[复习指南](references/review.md)核对时机，日常最多穿插一个。赶工、跳过、直接回答时不插入。 |
 | 新主题、选教法、用户反馈或阶段结束 | 按[教学反思](references/teaching-reflection.md)核对适用策略，检查体验、效率与证据。有变化才调整，不额外打断。 |
 

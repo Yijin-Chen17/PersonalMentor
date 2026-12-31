@@ -1,6 +1,8 @@
 # 手动 SSH 双向同步
 
-目标是让自己的电脑各自离线学习，联网后任选一台发起一次双向比对。只连接用户指定的可信设备，不启动服务，不上传到 GitHub。操作见[同步指南](../skills/personal-mentor/references/sync.md)。
+目标是让自己的电脑各自离线学习，联网后再发起双向比对。只连接用户指定的可信设备，不启动服务，不上传到 GitHub。操作见[同步指南](../skills/personal-mentor/references/sync.md)。
+
+Windows 可以使用 OpenSSH 客户端发起同步。远端命令需要 POSIX shell、`env` 和 `python3`，暂不支持在 Windows 默认的 cmd 或 PowerShell 下接收连接。与 macOS 或 Linux 互传时，从 Windows 发起即可。远端路径和协议中的文件名都使用 `/`，遇到 Windows 无法保存的名称时应先在原设备上整理。
 
 ## 选型和约束
 

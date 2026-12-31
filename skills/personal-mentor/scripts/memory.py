@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 import learner_profile as profile
 import learning_path
 import mastery
+import portable
 import storage
 import teaching
 import vectors
@@ -200,16 +201,16 @@ def archived_entries(learner):
 def files(root):
     """Only visit long-term notes and topic headers. Never walk assets, backups or transcripts."""
     records, topics = root / "learning-records", root / "topics"
-    check(not records.is_symlink() and not topics.is_symlink(), "Unsafe learning directory")
+    check(not portable.is_link(records) and not portable.is_link(topics), "Unsafe learning directory")
     if records.is_dir():
         for path in sorted(records.glob("*.md")):
             if not path.name.startswith("."):
-                yield str(path.relative_to(root)), "record"
+                yield path.relative_to(root).as_posix(), "record"
     if topics.is_dir():
         for folder in sorted(topics.iterdir()):
             if folder.name.startswith("."):
                 continue
-            check(not folder.is_symlink(), "Unsafe topic")
+            check(not portable.is_link(folder), "Unsafe topic")
             if folder.is_dir():
                 for leaf, kind in (("MISSION.md", "mission"), ("NOTES.md", "notes")):
                     yield f"topics/{folder.name}/{leaf}", kind
@@ -412,7 +413,9 @@ def main():
             parser.add_argument("--domain")
             parser.add_argument("--situation")
             parser.add_argument("--type", choices=mastery.TYPES)
-        if cmd in ("growth", "source"):
+        if cmd == "source":
+            parser.add_argument("name", type=storage.relative_name)
+        if cmd == "growth":
             parser.add_argument("name")
     sub.add_parser("index").add_argument("model", type=Path, help="Local fastText .vec file")
     args = cli.parse_args()
@@ -436,6 +439,7 @@ def main():
 
 
 if __name__ == "__main__":
+    portable.utf8_stdio()
     try:
         print(compact(main()))
     except (OSError, ValueError, TypeError, KeyError, RecursionError, storage.sqlite3.Error) as exc:

@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.link_fixture import make_link
+
 
 PACKAGE = Path(__file__).resolve().parents[1] / "skills/personal-mentor"
 SCOPE = ("--domain", "编程", "--situation", "调试", "--type", "concept")
@@ -34,7 +36,7 @@ class TeachingTest(unittest.TestCase):
         self.script = PACKAGE / "scripts/learner_profile.py"
 
     def cli(self, *args, patch=None, ok=True):
-        p = subprocess.run([sys.executable, str(self.script), *args], text=True,
+        p = subprocess.run([sys.executable, str(self.script), *args], encoding="utf-8",
                            input=json.dumps(patch), capture_output=True,
                            env=dict(os.environ, PERSONAL_MENTOR_HOME=str(self.home)))
         if not ok:
@@ -177,7 +179,7 @@ class TeachingTest(unittest.TestCase):
         self.add(a=feedback("a"))
         self.cli("reflect", *SCOPE)
         self.home = self.base / "alias"
-        self.home.symlink_to(copy / "scripts", target_is_directory=True)
+        make_link(self.home, copy / "scripts")
         self.cli("apply", patch=dict(revision=0, facts={"a": feedback("a")}), ok=False)
         self.assertEqual(snapshot, {p: p.read_bytes() for p in copy.rglob("*") if p.is_file()})
 

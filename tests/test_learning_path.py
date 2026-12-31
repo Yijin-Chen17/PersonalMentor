@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.link_fixture import make_link
+
 
 SKILL = Path(__file__).resolve().parents[1] / "skills/personal-mentor"
 GUIDE = (SKILL / "references/learning-paths.md").read_text(encoding="utf-8")
@@ -37,7 +39,7 @@ class PathTest(unittest.TestCase):
             args.append(topic)
         proc = subprocess.run(
             [sys.executable, "-B", str(SKILL / "scripts" / script), *args],
-            cwd=cwd, text=True, capture_output=True, input=json.dumps(patch),
+            cwd=cwd, encoding="utf-8", capture_output=True, input=json.dumps(patch),
             env=dict(os.environ, PERSONAL_MENTOR_HOME=str(self.home)))
         if ok is None:
             return proc.returncode
@@ -172,8 +174,13 @@ class PathTest(unittest.TestCase):
     def test_refuse_path_escape_and_symlinks(self):
         for topic in ("..", "../oops", "/tmp", "a/b"):
             self.cli(self.example, topic=topic, ok=False)
-        self.path.parent.mkdir(parents=True)
         external = self.base / "outside"
-        self.path.symlink_to(external)
+        if os.name == "nt":
+            external.mkdir()
+            self.path.parent.parent.mkdir(parents=True)
+            make_link(self.path.parent, external)
+        else:
+            self.path.parent.mkdir(parents=True)
+            make_link(self.path, external)
         self.cli(self.example, ok=False)
-        self.assertFalse(external.exists())
+        self.assertFalse((external / "PATH.json" if os.name == "nt" else external).exists())

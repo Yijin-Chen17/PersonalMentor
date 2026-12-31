@@ -30,7 +30,7 @@ class LearnerCase(unittest.TestCase):
 
     def cli(self, *args, patch=None, ok=True):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+            [sys.executable, str(SCRIPT), *args], capture_output=True, encoding="utf-8",
             input=json.dumps(patch), env=dict(os.environ, PERSONAL_MENTOR_HOME=str(self.root)),
         )
         if not ok:
@@ -64,7 +64,8 @@ class LearnerTest(LearnerCase):
         patch = {"revision": 0, "facts": facts, "views": {"v": view("ability", "a", "f")}}
         self.cli("apply", patch=patch)
         self.assertEqual(set(self.cli("read", "v")["views"]), {"v"})
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.cli("apply", patch=dict(patch, revision=1))["revision"], 1)
         self.cli("apply", patch={"revision": 1, "facts": {"f": fact("assisted", "project:f", "有提示")}})
         self.assertFalse(self.cli("read", "--all")["views"])
@@ -91,7 +92,7 @@ class LearnerTest(LearnerCase):
     def test_two_windows_and_corrupt_state(self):
         def write(key):
             return subprocess.run(
-                [sys.executable, str(SCRIPT), "apply"], text=True, capture_output=True,
+                [sys.executable, str(SCRIPT), "apply"], encoding="utf-8", capture_output=True,
                 input=json.dumps({"revision": 0, "facts": {key: fact("self", "chat:x", key)}}),
                 env=dict(os.environ, PERSONAL_MENTOR_HOME=str(self.root)))
         with ThreadPoolExecutor(2) as pool:
@@ -100,7 +101,7 @@ class LearnerTest(LearnerCase):
         self.assertIn("Revision conflict", "".join(r.stderr for r in results))
         self.path.write_text("{", encoding="utf-8")
         self.cli("apply", patch={"revision": 0}, ok=False)
-        self.assertEqual(self.path.read_text(), "{")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "{")
 
 
 def observed(task, action, context="搜索", kind="independent", source="project",

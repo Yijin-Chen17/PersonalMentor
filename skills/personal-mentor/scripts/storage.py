@@ -2,13 +2,15 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
+
+import portable
 
 
 CORE = "learner.json"
@@ -49,11 +51,27 @@ def outside_skill(path):
           "Keep learning data outside Skill directories")
 
 
+def relative_name(name):
+    """Convert native CLI arguments to the slash-separated keys used in snapshots."""
+    return name.replace(os.sep, "/")
+
+
+def valid_part(part):
+    if not part or part.startswith(".") or "\\" in part or not part.isprintable():
+        return False
+    if os.name == "nt":
+        # Exclude drive-relative paths, streams, device names and Win32 aliases.
+        stem = part.partition(".")[0].rstrip(" ").upper()
+        if (part.endswith((" ", ".")) or any(c in part for c in '<>:"|?*')
+                or re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", stem)):
+            return False
+    return True
+
+
 def managed(name):
     parts = name.split("/")
     return (name in FILES or (len(parts) > 1 and parts[0] in TREES
-            and all(p and not p.startswith(".") and p.casefold() != "skill.md"
-                    and "\\" not in p and p.isprintable() for p in parts)))
+            and all(valid_part(p) and p.casefold() != "skill.md" for p in parts)))
 
 
 def safe(root, name):
@@ -63,8 +81,7 @@ def safe(root, name):
 
 def runtime(root, name):
     """Local-only state is never part of managed snapshots or sync."""
-    check(name.startswith("system/") and all(p and not p.startswith(".") and p.isprintable()
-          and "\\" not in p for p in name.split("/")), "Invalid runtime path")
+    check(name.startswith("system/") and all(map(valid_part, name.split("/"))), "Invalid runtime path")
     return checked_file(root, name)
 
 
@@ -72,7 +89,7 @@ def checked_file(root, name):
     path = root
     for part in name.split("/"):
         path = path / part
-        check(not path.is_symlink(), f"Refusing symbolic link: {name}")
+        check(not portable.is_link(path), f"Refusing symbolic link: {name}")
     outside_skill(path.parent)
     check(not path.exists() or path.is_file(), f"Not a regular file: {name}")
     return path
@@ -87,7 +104,7 @@ def inventory(root):
     names = [n for n in FILES if safe(root, n).exists()]
     for folder in TREES:
         start = root / folder
-        check(not start.is_symlink(), f"Refusing symbolic link: {folder}")
+        check(not portable.is_link(start), f"Refusing symbolic link: {folder}")
         if not start.exists():
             continue
         check(start.is_dir(), f"Expected directory: {folder}")
@@ -96,13 +113,17 @@ def inventory(root):
         for base, dirs, files in os.walk(start, onerror=fail):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             for d in dirs:
-                check(not (Path(base) / d).is_symlink(), "Refusing symlinked data directory")
-            names.extend(str((Path(base) / f).relative_to(root)) for f in files
+                check(not portable.is_link(Path(base) / d), "Refusing symlinked data directory")
+            names.extend((Path(base) / f).relative_to(root).as_posix() for f in files
                          if not f.startswith("."))
     return {n: safe(root, n).read_bytes() for n in sorted(names)}
 
 
 def sync_dir(directory):
+    if os.name == "nt":
+        # Windows cannot open a directory with os.open. File contents are
+        # still flushed with fsync before the same-directory replacement.
+        return
     fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -140,7 +161,7 @@ def database(root, write=False):
         yield None
         return
     for suffix in ("-journal", "-wal", "-shm"):
-        check(not Path(str(path) + suffix).is_symlink(), "Unsafe backup journal path")
+        check(not portable.is_link(Path(str(path) + suffix)), "Unsafe backup journal path")
     new = not path.exists()
     if new:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -181,9 +202,7 @@ def lock(root, write=False, recovery=False, repair=False):
         return
     if write:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(root, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+    with portable.directory_lock(root, write=write):
         if not recovery:
             with database(root) as db:
                 check(not pending(db), "Interrupted write. Run data.py recover before continuing.")
@@ -192,8 +211,6 @@ def lock(root, write=False, recovery=False, repair=False):
                     check(not last or META not in manifest(db, last),
                           "Missing profile metadata. Preview a profile restore before continuing.")
         yield
-    finally:
-        os.close(fd)
 
 
 def hashes(files):
