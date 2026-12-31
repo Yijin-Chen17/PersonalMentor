@@ -14,6 +14,8 @@ learning path adapts prerequisite checks, return to the original objective
 and stable step identities during reordering. The review planner adapts
 the knowledge-type interval sequences, evidence replay and short-session
 protection from deeptutor/learning/scheduler.py to day-level observations.
+Teaching feedback adapts the distinction between explicit preferences and
+observed teaching outcomes in deeptutor/learning/models.py.
 
 ```text
 

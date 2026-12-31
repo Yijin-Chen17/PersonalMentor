@@ -6,6 +6,8 @@ import json
 import re
 import sys
 
+sys.dont_write_bytecode = True
+
 import learner_profile as profile
 from learner_profile import check
 import mastery
@@ -131,6 +133,7 @@ def run():
     check(label(args.topic) and args.topic not in (".", "..") and "/" not in args.topic
           and "\\" not in args.topic, "Invalid topic name")
     path = root / "topics" / args.topic / "PATH.json"
+    profile.check_data_dir(path.parent)
     check(not any(p.is_symlink() for p in (path.parent.parent, path.parent, path)),
           "Refusing a symlinked topic or path file")
     if args.command == "show":

@@ -9,7 +9,10 @@ import re
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+
 import mastery
+import teaching
 
 
 KINDS = {"self", "material", "miss", "assisted", "independent", "feedback"}
@@ -45,6 +48,7 @@ def load(path):
             else:
                 validate_view(key, item, data["facts"], stored=True)
     mastery.validate_observations(data["facts"])
+    teaching.validate_links(data["facts"])
     return data
 
 
@@ -76,7 +80,7 @@ def validate_entry(key, entry, kinds, field, optional=()):
 
 
 def validate_fact(key, item):
-    validate_entry(key, item, KINDS, "event", ("performance",))
+    validate_entry(key, item, KINDS, "event", ("performance", "teaching"))
     check(isinstance(item["event"], str) and
           re.fullmatch(r"(chat|quiz|project|material|feedback):[\w.-]{1,80}", item["event"]),
           f"{key}: invalid event")
@@ -86,6 +90,8 @@ def validate_fact(key, item):
         check(item["kind"] == "feedback", f"{key}: feedback is not demonstrated performance")
     if "performance" in item:
         mastery.validate_performance(key, item)
+    if "teaching" in item:
+        teaching.validate(key, item)
 
 
 def validate_view(key, view, facts, stored=False):
@@ -128,13 +134,14 @@ def validate_view(key, view, facts, stored=False):
 
 
 def apply(data, patch):
-    check(isinstance(patch, dict) and set(patch) <= {"revision", "facts", "views", "remove"},
+    check(isinstance(patch, dict) and set(patch) <= {"revision", "facts", "views", "remove", "withdraw"},
           "Invalid patch format")
     check(type(patch.get("revision")) is int and patch["revision"] == data["revision"],
           "Revision conflict. Read again and reconcile before retrying.")
     facts, views = dict(data["facts"]), dict(data["views"])
     updates, judgments = patch.get("facts", {}), patch.get("views", {})
     remove = patch.get("remove", [])
+    withdraw = patch.get("withdraw", [])
     check(isinstance(updates, dict) and isinstance(judgments, dict)
           and isinstance(remove, list), "Expected facts/views objects and remove array")
     check(not (updates.keys() & judgments.keys() or updates.keys() & views.keys()
@@ -142,6 +149,12 @@ def apply(data, patch):
     check(set(remove) <= (facts.keys() | views.keys())
           and not set(remove).intersection(updates.keys() | judgments.keys()),
           "Unknown or conflicting removal")
+    check(isinstance(withdraw, list) and len(set(withdraw)) == len(withdraw)
+          and all("teaching" in facts.get(k, {}) for k in withdraw)
+          and not set(withdraw).intersection(set(remove) | updates.keys()),
+          "Expected distinct, existing teaching feedback IDs to withdraw")
+    for key in withdraw:
+        facts[key] = {k: v for k, v in facts[key].items() if k != "teaching"}
     for key in remove:
         facts.pop(key, None)
         views.pop(key, None)
@@ -158,7 +171,11 @@ def apply(data, patch):
     changed = {key for key, old in data["facts"].items() if facts.get(key) != old}
     unlinked = mastery.unlink(facts, changed, updates)
     changed.update(unlinked)
+    dropped = teaching.unlink(facts, changed, updates)
+    changed.update(dropped)
+    unlinked.extend(dropped)
     mastery.validate_observations(facts)
+    teaching.validate_links(facts)
     stale = {key for key, v in views.items() if changed.intersection(v["refs"])}
     for key in stale:
         del views[key]
@@ -176,7 +193,9 @@ def select(data, terms, full):
 
     def matches(key, row):
         p = row.get("performance", {})
+        t = row.get("teaching", {})
         text = " ".join([key, row["topic"], row["text"], row.get("event", ""),
+                         t.get("method", ""), t.get("domain", ""), t.get("situation", ""),
                          p.get("skill", ""), p.get("context", ""), p.get("action", "")]).casefold()
         return any(t.casefold() in text for t in terms)
 
@@ -195,9 +214,16 @@ def select(data, terms, full):
             "views": views}
 
 
+def check_data_dir(directory):
+    resolved = directory.resolve()
+    check(not any((p / "SKILL.md").exists() for p in (resolved, *resolved.parents)),
+          "Keep learning data outside Skill directories")
+
+
 def data_root():
     root = Path(os.environ.get("PERSONAL_MENTOR_HOME", Path.home() / ".personal-mentor"))
     check(root.is_absolute(), "PERSONAL_MENTOR_HOME must be absolute")
+    check_data_dir(root)
     check(not (root / "learner.json").is_symlink(), "Refusing a symlinked learner file")
     return root
 
@@ -225,6 +251,12 @@ def run():
     goals = progress.add_mutually_exclusive_group()
     goals.add_argument("--target", choices=mastery.TARGETS, help="Project goal")
     goals.add_argument("--require", nargs="+", choices=mastery.ACTIONS, help="Custom goal actions")
+    reflect = commands.add_parser("reflect", help="Inspect scoped teaching suggestions and stage evidence")
+    reflect.add_argument("--domain")
+    reflect.add_argument("--situation")
+    reflect.add_argument("--type", choices=mastery.TYPES)
+    reflect.add_argument("--stage", nargs="+", metavar="TASK", help="Task IDs without channel prefixes")
+    reflect.add_argument("--all", action="store_true", help="Include tentative and shadowed methods")
     commands.add_parser("apply", help="Apply a revisioned JSON patch from stdin")
     args = cli.parse_args()
     root = data_root()
@@ -233,6 +265,9 @@ def run():
         return select(load(path), args.terms, args.all)
     if args.command == "progress":
         return mastery.progress(load(path), args.skill, args.context, args.target, args.require)
+    if args.command == "reflect":
+        return teaching.reflect(load(path), args.domain, args.situation, args.type,
+                                args.stage or (), args.all)
     patch = json.load(sys.stdin)
     with write_lock(root):
         data = load(path)

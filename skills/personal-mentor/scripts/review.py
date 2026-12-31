@@ -6,6 +6,8 @@ from itertools import groupby
 import json
 import sys
 
+sys.dont_write_bytecode = True
+
 import learner_profile as profile
 import mastery
 

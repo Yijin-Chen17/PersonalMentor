@@ -254,7 +254,8 @@ def run(args):
         raise ValueError("PERSONAL_MENTOR_HOME 必须是绝对路径")
     directory = root / "system"
     path = directory / "update-state.json"
-    if directory.is_symlink() or path.is_symlink() or SKILL in path.resolve().parents:
+    if (directory.is_symlink() or path.is_symlink() or SKILL in path.resolve().parents
+            or any((p / "SKILL.md").exists() for p in path.resolve().parents)):
         raise ValueError("请使用 Skill 之外的独立更新状态目录")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(directory, os.O_RDONLY)
