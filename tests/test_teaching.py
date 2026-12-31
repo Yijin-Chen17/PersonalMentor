@@ -108,6 +108,17 @@ class TeachingTest(unittest.TestCase):
         self.add(3, e=feedback("e", domain="编程", result="miss"), miss=result("e", "miss"))
         self.assertEqual(self.cli("reflect", *SCOPE)["caution"]["status"], "check")
 
+    def test_unknown_feedback_does_not_refresh_an_older_strategy(self):
+        self.home.mkdir()
+        methods = ("旧方法", "旧方法", "新方法", "新方法", "旧方法")
+        facts = {str(i): dict(feedback(str(i), method=method, domain="编程",
+                                      experience="unknown" if i == 5 else "positive"),
+                              date=f"2024-10-0{i}")
+                 for i, method in enumerate(methods, 1)}
+        self.path.write_text(json.dumps(dict(revision=1, facts=facts, views={})), encoding="utf-8")
+        advice = self.cli("reflect", *SCOPE)["reuse"]
+        self.assertEqual((advice["method"], advice["refs"]), ("新方法", ["4", "3"]))
+
     def test_invalid_feedback_and_unrelated_result_never_written(self):
         base = feedback("x")
         invalid = [dict(base, kind="independent", event="chat:x"),

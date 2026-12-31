@@ -10,6 +10,9 @@ TARGETS["C"] = TARGETS["B"] + ("build",)
 ACTIONS = TARGETS["C"] + ("recall", "explain", "design", "steer")
 CHALLENGES = ("basic", "routine", "complex", "novel")
 LINKS = ("transfer", "retest")
+_ID = re.compile(r"[\w-]{1,64}")
+_REQUIRED = {"skill", "type", "action", "context", "challenge"}
+_FIELDS = _REQUIRED.union(LINKS)
 
 
 def task(fact):
@@ -19,15 +22,14 @@ def task(fact):
 
 def validate_performance(key, fact):
     p = fact["performance"]
-    required = {"skill", "type", "action", "context", "challenge"}
-    if not isinstance(p, dict) or not required <= p.keys() <= required.union(LINKS):
+    if not isinstance(p, dict) or not _REQUIRED <= p.keys() <= _FIELDS:
         raise ValueError(f"{key}: invalid performance fields")
     if fact["kind"] not in ("independent", "assisted", "miss"):
         raise ValueError(f"{key}: performance requires observed user activity")
     for name in ("skill", "context") + LINKS:
         if name not in p:
             continue
-        if not isinstance(p[name], str) or not re.fullmatch(r"[\w-]{1,64}", p[name]):
+        if not isinstance(p[name], str) or not _ID.fullmatch(p[name]):
             raise ValueError(f"{key}: invalid {name}")
     if p["type"] not in TYPES or p["action"] not in ACTIONS or p["challenge"] not in CHALLENGES:
         raise ValueError(f"{key}: invalid type, action or challenge")
@@ -49,32 +51,40 @@ def unlink(facts, changed, updates):
 
 def validate_observations(facts):
     """Allow many contributions in one task, but only one result per action."""
-    types = {}
-    seen = set()
+    scopes = {}
     prior = {}
     for key, fact in facts.items():
         p = fact.get("performance")
         if not p:
             continue
         scope = p["skill"], p["action"]
-        if types.setdefault(scope, p["type"]) != p["type"]:
+        if scope not in scopes:
+            scopes[scope] = p["type"], set()
+        knowledge, tasks = scopes[scope]
+        if knowledge != p["type"]:
             raise ValueError(f"{key}: keep a consistent knowledge type for this skill and action")
-        token = scope, task(fact)
-        if token in seen:
+        token = task(fact)
+        if token in tasks:
             raise ValueError(f"{key}: duplicate task and action, update the original fact")
-        seen.add(token)
+        tasks.add(token)
         for link in LINKS:
             if link not in p:
                 continue
             old = prior.get(p[link])
-            if (not old or old["kind"] != "independent" or old["date"] > fact["date"]
+            if (not old or old["date"] > fact["date"]
                     or (old["performance"]["skill"], old["performance"]["action"]) != scope):
                 raise ValueError(f"{key}: {link} needs earlier independent evidence for this action")
             if link == "transfer" and old["performance"]["context"] == p["context"]:
                 raise ValueError(f"{key}: transfer needs a different context")
             if link == "retest" and old["date"] == fact["date"]:
                 raise ValueError(f"{key}: retest needs a later date")
-        prior[key] = fact
+        if fact["kind"] == "independent":
+            prior[key] = fact
+
+
+def same_retest_scope(p, prior):
+    """The profile already verifies skill, action, independence and chronological order."""
+    return prior is not None and prior["context"] == p["context"] and prior["challenge"] == p["challenge"]
 
 
 def summarize(rows):
@@ -83,27 +93,31 @@ def summarize(rows):
     open_errors = {}
     level, support = 0, []
     transfer, review = [], []
-    retention = "untested"
+    review_gaps = {}
     # Older profiles may link different contexts or challenge levels. Keep
     # those observations, but do not infer retention from an unequal test.
-    scopes = {key: (f["performance"]["context"], f["performance"]["challenge"])
-              for key, f in rows}
+    anchors = {}
     for key, fact in rows:
         p = fact["performance"]
         ctx, kind = p["context"], fact["kind"]
         difficulty = CHALLENGES.index(p["challenge"])
-        comparable = scopes.get(p.get("retest")) == scopes[key]
-        if comparable:
+        retest = "retest" in p and same_retest_scope(p, anchors.get(p["retest"]))
+        if retest:
             review = [p["retest"], key]
-            retention = "verified" if kind == "independent" else "review"
+            # A later easy quiz or a success elsewhere cannot settle a failed retest.
+            if ctx not in review_gaps or difficulty >= review_gaps[ctx][0]:
+                review_gaps.pop(ctx, None)
+                if kind != "independent":
+                    review_gaps[ctx] = difficulty, review
         unresolved = open_errors.get(ctx)
-        if kind == "miss" or (kind == "assisted" and "retest" in p):
+        if kind == "miss" or (kind == "assisted" and retest):
             if not unresolved or difficulty >= unresolved[0]:
                 open_errors[ctx] = (difficulty, key)
         if kind == "miss":
             continue
         score, refs = 1, [key]
         if kind == "independent":
+            anchors[key] = p
             if unresolved and difficulty >= unresolved[0]:
                 del open_errors[ctx]
             score = 1 if difficulty == 0 else 2
@@ -114,6 +128,10 @@ def summarize(rows):
             independent.append(key)
         if score >= level:
             level, support = score, refs
+    retention = "verified" if review else "untested"
+    if review_gaps:
+        retention = "review"
+        _, review = next(reversed(review_gaps.values()))
     return {
         "type": rows[0][1]["performance"]["type"],
         "level": f"L{level}" if level else None,
@@ -126,17 +144,32 @@ def summarize(rows):
     }
 
 
-def progress(data, skill, context=None, target=None, require=None):
-    required = TARGETS[target] if target else require
-    if bool(required) != bool(context):
-        raise ValueError("Use --context together with --target or --require")
+def groups(data, skills=None):
+    """Collect observations in stable date order, scanning the profile only once."""
     groups = {}
     for key, fact in data["facts"].items():
         p = fact.get("performance")
-        if p and p["skill"] == skill:
-            groups.setdefault(p["action"], []).append((key, fact))
-    actions = {name: summarize(sorted(rows, key=lambda pair: pair[1]["date"]))
-               for name, rows in groups.items()}
+        if p and (skills is None or p["skill"] in skills):
+            groups.setdefault((p["skill"], p["action"]), []).append((key, fact))
+    for rows in groups.values():
+        rows.sort(key=lambda pair: pair[1]["date"])
+    return groups
+
+
+def action_reports(data, skills):
+    reports = {}
+    for (skill, action), rows in groups(data, skills).items():
+        reports.setdefault(skill, {})[action] = summarize(rows)
+    return reports
+
+
+def progress(data, skill, context=None, target=None, require=None, *, reports=None):
+    required = TARGETS[target] if target else require
+    if bool(required) != bool(context):
+        raise ValueError("Use --context together with --target or --require")
+    if reports is None:
+        reports = action_reports(data, {skill})
+    actions = reports.get(skill, {})
     result = {"revision": data["revision"], "skill": skill, "actions": actions}
     if required:
         # Check coverage of the current mission only. The tutor still verifies

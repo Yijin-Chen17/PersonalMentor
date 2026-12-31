@@ -127,7 +127,7 @@ $personal-mentor 带我读懂这个项目。先从入口文件开始，一次只
 
 可以问「之前哪些项目遇到过类似的重试问题」「从最初到现在，我解释重试的能力有什么变化」「这个判断依据的是哪次作答」。导师先取当前任务需要的内容，再查跨主题经验，必要时回到原始证据。已完成的目标、已解决的误区和被替代的结论可单独回查。
 
-不同窗口共享学习资料，分别保存教学模式、阶段和任务指针。新对话仍需显式调用。下列两项按需启用，基础功能只使用 Python 标准库。
+不同窗口共享学习资料，分别保存教学模式、阶段和任务指针。本线程保存的离线要求会保留到你明确解除，暂停或退出也不会自动解除。新对话仍需显式调用。下列两项按需启用，基础功能只使用 Python 标准库。
 
 - **自动恢复**。同一对话重开或压缩后，可由 Codex 的 SessionStart Hook 提醒导师恢复。先运行下方命令查看配置片段，合并到用户的 hooks.json 并在 Codex 中审阅和信任后才会生效。此命令只打印配置。未启用时可以在原对话手动调用导师接续。
 - **本地语义检索**。已有 fastText 文本词表时可在本机建立词表索引。默认使用关键词，缺少可用词向量时自动回退。索引不保存个人学习内容。
@@ -142,7 +142,9 @@ python3 -B skills/personal-mentor/scripts/session.py config
 
 ## 跨设备同步
 
-两台电脑可以分开学习，需要时再说「用 SSH 和 laptop 比对学习数据，先告诉我哪些会变化」。双方都要装有带同步脚本的源码，且已有可信的 SSH 登录配置。默认只预览，不后台连接。
+两台电脑可以分开学习，需要时再说「用 SSH 和 laptop 比对学习数据，先告诉我哪些会变化」。双方都要装有支持同一同步协议的源码，且已有可信的 SSH 登录配置。默认只预览，不后台连接。
+
+**从旧版升级时，请先把两端都更新到支持同步协议 2 的版本。** 无须删除原有索引或重新配对。
 
 独立新增的证据、笔记和课件可以双向合并。同一份笔记被两端修改时，导师会先让你看差异、选保留哪份。明确遗忘会清理对端相应的历史版本。连接中断后重新比对。
 
@@ -186,11 +188,16 @@ python3 "$updater" update --confirm vX.Y.Z
 - [能力与目标](skills/personal-mentor/references/mastery.md) · [画像脚本](skills/personal-mentor/scripts/learner_profile.py) · [测试用例](tests/)
 - [更新指南](skills/personal-mentor/references/updates.md) · [升级脚本](skills/personal-mentor/scripts/updater.py)
 
-在仓库根目录运行测试，测试数据写入临时目录。
+### 测试与评估
+
+在仓库根目录运行以下命令，测试只使用临时合成数据。第一条运行回归测试，第二条还会回放五年学习经历并测量上下文开销。
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -B -m evals test
+python3 -B -m evals full
 ```
+
+教学规则变化时，可用 `python3 -B -m evals prepare` 生成独立场景，交给现有 Codex Agent 按需作答和复核。不自动调用模型 API。未评审时 full 会明确显示 pending。详见[评估方案及严格验收命令](docs/evaluation.md)和[行为用例](evals/behavior.jsonl)。
 
 **发布稳定版**　同步修改 [VERSION](skills/personal-mentor/VERSION)、[更新日志](skills/personal-mentor/CHANGELOG.md) 和安装命令中的版本号。测试通过后，从同一提交创建 `vX.Y.Z` 标签并发布为 GitHub 最新正式 Release，正文写入本版变化。仅推送 `main` 或创建标签不会触发更新提醒。
 

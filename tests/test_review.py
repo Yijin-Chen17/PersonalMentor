@@ -110,6 +110,23 @@ class ReviewTest(unittest.TestCase):
         row = self.items()[0]
         self.assertEqual((row["anchor"], row["error"]), ("hard", "gap"))
 
+    def test_retention_report_prioritizes_an_unresolved_retest(self):
+        self.add("hard", 20, challenge="complex")
+        self.add("easy", 19, challenge="basic")
+        self.add("other", 18, context="下载", challenge="complex")
+        self.add("gap", 14, "miss", challenge="complex", retest="hard")
+        self.add("easy_pass", 12, challenge="basic", retest="easy")
+        self.add("other_pass", 10, context="下载", challenge="complex", retest="other")
+        report = self.cli("progress", "异步")["actions"]["modify"]
+        self.assertEqual(report["retention"], "review")
+        self.assertEqual(report["review_evidence"], ["hard", "gap"])
+        self.add("repair", 5, challenge="complex")
+        self.assertEqual(self.cli("progress", "异步")["actions"]["modify"]["retention"], "review")
+        self.add("verified", 1, challenge="complex", retest="repair")
+        report = self.cli("progress", "异步")["actions"]["modify"]
+        self.assertEqual(report["retention"], "verified")
+        self.assertEqual(report["review_evidence"], ["repair", "verified"])
+
     def test_new_context_gets_probe_not_credit_or_failure(self):
         self.add("base", 20, context="搜索")
         probe = self.items(*AUTO)[0]
@@ -132,6 +149,27 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(report["transfer"], ["origin", "other"])
         self.assertEqual(self.items(*AUTO)[0]["anchor"], "origin")
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_mixed_assisted_retests_cannot_pause_practice_or_block_an_accepted_goal(self):
+        self.add("other", 21, context="搜索")
+        self.add("hard", 20, context="预览", challenge="complex")
+        self.add("base", 12)
+        self.add("first", 9, "assisted", retest="other")
+        self.add("second", 6, "assisted", retest="hard")
+        row = self.items(*AUTO)[0]
+        self.assertEqual((row["failures"], row["due"]), (0, ago(9)))
+        report = self.cli("progress", "异步", "--context", "上传", "--require", "modify")
+        self.assertTrue(report["goal"]["covered"])
+        self.assertEqual(report["actions"]["modify"]["retention"], "untested")
+        self.add("real_miss", 3, "miss", retest="other")
+        self.assertEqual(self.items(*AUTO)[0]["failures"], 1)
+        self.assertEqual(self.cli("progress", "异步")["actions"]["modify"]["recheck"], ["real_miss"])
+
+    def test_unequal_difficulty_does_not_consume_daily_retest_slot(self):
+        self.add("base", 10)
+        self.add("other", 9, skill="设计", challenge="basic")
+        self.add("harder", 0, skill="设计", challenge="complex", retest="other")
+        self.assertEqual(self.items(*AUTO)[0]["anchor"], "base")
 
     def test_real_retest_advances_both_reports_without_separate_review_queue(self):
         self.add("first", 5)

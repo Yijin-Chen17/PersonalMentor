@@ -19,9 +19,14 @@ class SessionTest(unittest.TestCase):
         self.env = dict(os.environ, PERSONAL_MENTOR_HOME=str(self.root))
 
     def cli(self, *args, thread="one", ok=True, payload="", command=None):
+        env = dict(self.env)
+        if thread is None:
+            env.pop("CODEX_THREAD_ID", None)
+        else:
+            env["CODEX_THREAD_ID"] = thread
         result = subprocess.run(command or [sys.executable, "-B", str(SCRIPTS / "session.py"), *args],
                                 text=True, input=payload, capture_output=True, timeout=10,
-                                env=dict(self.env, CODEX_THREAD_ID=thread), shell=command is not None)
+                                env=env, shell=command is not None)
         if not ok:
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("Traceback", result.stderr)
@@ -77,6 +82,44 @@ class SessionTest(unittest.TestCase):
         self.assertIn("退出", str(self.hook()))
         self.cli("resume", ok=False)
         self.assertEqual(self.cli("activate")["mode"], "guided")
+
+    def test_hook_checks_thread_when_present_and_supports_standalone_events(self):
+        self.cli("activate")
+        self.cli("update", "--mode", "socratic")
+        self.cli("activate", thread="two")
+        self.cli("update", "--mode", "direct", thread="two")
+        for source in ("resume", "compact"):
+            event = json.dumps(dict(hook_event_name="SessionStart", source=source, session_id="two"))
+            self.assertEqual(self.cli("hook", payload=event), {})
+            own = self.cli("hook", payload=event, thread="two")
+            self.assertIn("direct", str(own))
+            self.assertEqual(self.cli("hook", payload=event, thread=None), own)
+
+    def test_pause_and_exit_remain_available_when_backup_database_is_broken(self):
+        self.cli("activate")
+        damaged = self.root / "backups/history.sqlite3"
+        damaged.parent.mkdir()
+        damaged.write_bytes(b"damaged")
+        self.cli("pause")
+        self.assertEqual(self.cli("show")["status"], "paused")
+        self.assertIn("暂停", str(self.hook()))
+        self.cli("exit")
+        self.assertIn("退出", str(self.hook()))
+        self.assertEqual(damaged.read_bytes(), b"damaged")
+
+    def test_offline_constraint_survives_pause_exit_and_reactivation_on_its_own_thread(self):
+        self.cli("activate")
+        self.cli("update", "--network", "offline", "--mode", "direct")
+        self.cli("pause")
+        self.assertIn("离线", str(self.hook("resume")))
+        self.assertEqual(self.cli("resume")["network"], "offline")
+        self.cli("exit")
+        self.assertIn("离线", str(self.hook()))
+        self.assertEqual(self.cli("activate", thread="two")["network"], "default")
+        self.assertEqual(self.cli("activate")["network"], "offline")
+        self.assertEqual(self.cli("show")["mode"], "guided")
+        self.cli("update", "--network", "default")
+        self.assertNotIn("离线", str(self.hook()))
 
     def test_pointer_resolves_current_files_and_no_payload_leaks_to_hook(self):
         path = self.root / "topics/私密主题/checkpoints/断点.md"

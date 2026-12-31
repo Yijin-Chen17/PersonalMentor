@@ -16,3 +16,6 @@ learner.json
 /system/sessions/
 /system/vocabulary.sqlite3*
 /system/.vocab-*
+
+# Local evaluation reports and review evidence.
+/.eval-reports/

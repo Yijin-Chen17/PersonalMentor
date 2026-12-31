@@ -65,9 +65,9 @@ def parse(raw):
     return plan
 
 
-def evaluate(step, learner):
+def evaluate(step, learner, reports):
     progress = mastery.progress(learner, step["skill"], step["context"],
-                                step.get("target"), step.get("require"))
+                                step.get("target"), step.get("require"), reports=reports)
     goal = progress["goal"]
     result = {k: goal[k] for k in ("pending", "recheck", "evidence")}
     # Other contexts suggest a short transfer check, never automatic credit.
@@ -87,6 +87,7 @@ def recommend(plan, learner, accept=()):
     index = validate(plan["steps"], plan["focus"])
     check(set(accept) <= index.keys(), "Unknown step to accept")
     status, signatures, visiting = {}, {}, set()
+    reports = mastery.action_reports(learner, {step["skill"] for step in index.values()}) if index else {}
 
     def visit(key):
         check(key in index, f"Unknown prerequisite: {key}")
@@ -97,7 +98,7 @@ def recommend(plan, learner, accept=()):
         step = index[key]
         blocked = [k for k in step.get("needs", []) if visit(k) != "done"]
         visiting.remove(key)
-        row, signature = evaluate(step, learner)
+        row, signature = evaluate(step, learner, reports)
         if key in accept:
             check(signature and not blocked, f"{key}: missing evidence, recheck or prerequisite")
         if signature and (key in accept or signature == plan["accepted"].get(key)):

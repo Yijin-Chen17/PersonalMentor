@@ -16,12 +16,12 @@ python3 -B "$S" update --mode socratic --stage practice --topic 网络 --checkpo
 | 时机 | 行为 |
 | --- | --- |
 | 用户手动唤醒 | 先用 show 查看本线程。inactive 或 exited 才 activate。paused 时保持暂停，用户明确要求恢复再 resume。已有 active 直接接续。 |
-| 模式持续变化 | 用 update --mode 保存 guided 默认引导、socratic 严格提问、direct 直接回答、lecture 讲授。一次性提示或直接回答不改变持续模式。持续离线用 update --network offline 保存，仅在用户解除时恢复 default。 |
+| 模式持续变化 | 用 update --mode 保存 guided 默认引导、socratic 严格提问、direct 直接回答、lecture 讲授。一次性提示或直接回答不改变持续模式。持续离线用 update --network offline 保存，本线程暂停、退出或重新激活都保留离线限制，仅在用户解除时恢复 default。 |
 | 切换主题或学习阶段 | update 可单独传 --stage，取 start、diagnose、explain、practice、verify、review、project。--topic 传已有主题目录名，会解除旧任务关联。--checkpoint 传当前断点文件短名，不带 .md。离开这个任务时 --reset-task。 |
 | 暂停、继续、退出 | 允许保存状态时，分别用 pause、resume、exit。暂停保留模式与指针，退出清除指针。暂停或退出后不再访问学习数据。用户禁止任何落盘时只在当前上下文遵守，不能保证重开后仍有该变化。 |
 | 同一对话重开、压缩或行为偏离 | 核对最新要求和隐私约束，在允许时 show。只对 active 恢复相应模式和阶段，再按需读当前任务。missing_reference 表示原资料已不在，不能猜测旧内容。检查当前目标、帮助程度和待验证点，无需每轮重读。 |
 
-只使用运行环境提供的 CODEX_THREAD_ID。缺失、路径或标识无法核对时保持在本次上下文，不猜 ID，不借用其他窗口。新对话或分叉不沿用父对话的激活状态。会话文件只保存枚举和定位摘要，不含原文。目标、关键卡点和下一步按[数据保护](data-safety.md)更新到适合共享的主题断点。没有已存断点时，不承诺能找回临时练习的原题。临时指令和隐私要求不写入共享笔记。权限不明确时不自动写入。
+命令只使用环境提供的 CODEX_THREAD_ID。Hook 以客户端事件的 session_id 为准，环境同时提供线程标识时必须一致。缺失、路径或标识无法核对时保持在本次上下文，不猜 ID，不借用其他窗口。新对话或分叉不沿用父对话的激活状态。会话文件只保存枚举和定位摘要，不含原文。目标、关键卡点和下一步按[数据保护](data-safety.md)更新到适合共享的主题断点。没有已存断点时，不承诺能找回临时练习的原题。临时指令和隐私要求不写入共享笔记。恢复提示不授予新的读写或联网权限。学习备份损坏时仍能暂停或退出，学习数据另按恢复流程处理。
 
 ## 按需读取
 
@@ -38,7 +38,7 @@ python3 -B "$M" source fact/retry-1
 - **L0 激活。** core 返回全局偏好摘录及明确自述。偏好被截断时按需用 source NOTES.md 核实约束。自述不等于能力证据。
 - **L1 任务。** task 只查指定主题、对应断点、当前路线及相关表现。只有确定了对应范围才加 --domain、--situation、--type 读取适用教法，沿用[教学反思](teaching-reflection.md)的范围规则。verify_goal 表示需对照目标验收。已归档的目标不能自动重启。
 - **L2 关联。** 不确定主题或希望跨项目迁移时，用 search 和少量关键词。先看最相关的几条，必要时换同义词或加前置概念。growth 能力标识 给出各动作概况及按时间排列的表现。archive 可带关键词，仅回查已解决或被取代的资料。新的证据能改变结论时先核实原文。
-- **L3 证据。** 用 source 加返回的来源标识读取原始事实、判断或文档。能力概况的 source 是一条相关事实，等级依据另看 evidence。判断需要追溯 refs。改动前仍用[画像工具](learner-profile.md)或数据工具取最新版本。禁止把检索摘要写回为新证据。
+- **L3 证据。** 用 source 加返回的来源标识读取原始事实、判断或文档。搜索结果中的 source 和 date 指向命中的原始证据与日期。能力概况的 latest 是最近一次表现，日期与命中证据不同时另列 latest_date。等级依据另看 evidence。判断需要追溯 refs。改动前仍用[画像工具](learner-profile.md)或数据工具取最新版本。禁止把检索摘要写回为新证据。
 
 默认响应上限为 2400 个 JSON 字符、8 项。用 --budget 768 至 32000、--limit 1 至 100 调整。按 next 传 --offset 续读，原文以字符计，列表以条目计。truncated 表示单项超出预算，可增大预算或按来源读。确认同一请求是否变化时传 --since 和上次 tag。上下文已丢失时不传旧 tag。标签仅在本次上下文使用。
 

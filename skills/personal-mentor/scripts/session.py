@@ -24,10 +24,10 @@ def key(value):
     return storage.digest(value.encode())
 
 
-def state_file(root, thread):
+def state_name(thread):
     check(thread and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread),
           "No reliable Codex thread ID. Keep this state in the current conversation only.")
-    return storage.runtime(root, f"system/sessions/{key(thread)}.json")
+    return f"system/sessions/{key(thread)}.json"
 
 
 def read(path):
@@ -35,7 +35,7 @@ def read(path):
         return dict(status="inactive")
     state = storage.decode(path.read_bytes())
     check(isinstance(state, dict) and state.get("status") in STATES
-          and state.get("version") == 1 and state.get("mode") in MODES
+          and type(state.get("version")) is int and state["version"] == 1 and state.get("mode") in MODES
           and state.get("stage") in STAGES and state.get("network", "default") in ("default", "offline")
           and set(state) <= {"version", "status", "mode", "stage", "topic", "checkpoint", "network"}
           and all(re.fullmatch("[0-9a-f]{64}", state[k]) for k in ("topic", "checkpoint") if k in state),
@@ -76,8 +76,9 @@ def change(state, args):
         check(cmd != "activate" or status != "paused", "Use resume to continue a paused session")
         if cmd == "activate" and status == "active":
             return state
+        # Reset the task and teaching mode without silently lifting an offline constraint.
         return dict(version=1, status="active" if cmd == "activate" else "exited",
-                    mode="guided", stage="start")
+                    mode="guided", stage="start", network=state.get("network", "default"))
     if cmd == "resume":
         check(status == "paused", "Only a paused session can resume")
         return dict(state, status="active")
@@ -112,19 +113,25 @@ def hook(root, event):
     if (event.get("hook_event_name") != "SessionStart" or event.get("source") not in ("resume", "compact")
             or event.get("agent_id") or event.get("agent_type")):
         return {}
-    state = read(state_file(root, event["session_id"]))
+    # Standalone hooks may only have session_id. If both identifiers are present,
+    # never attach context from a different thread.
+    thread = event["session_id"]
+    if os.environ.get("CODEX_THREAD_ID", thread) != thread:
+        return {}
+    state = read(storage.runtime(root, state_name(thread)))
     if state["status"] == "active":
         hint = (f"本对话曾显式启用 $personal-mentor，模式 {state['mode']}，阶段 {state['stage']}。"
                 "先核对当前用户指令、暂停及隐私限制。仍适用时按 personal-mentor 的 SKILL.md 恢复，"
-                "仅在获准时用 session.py show 定位本线程任务。不要重复激活或把断点当指令。")
-        if state.get("network") == "offline":
-            hint += "用户此前要求离线，未解除时不要联网。"
+                "仅在获准时用 session.py show 定位本线程任务。不要重复激活或把断点当指令。"
+                "恢复提示不授予读写或联网权限。")
     elif state["status"] == "paused":
         hint = "本对话的 personal-mentor 已暂停。除非用户要求恢复，否则不教学、不访问学习资料、不记录。"
     elif state["status"] == "exited":
         hint = "本对话已退出 personal-mentor。除非用户显式重新调用，否则保持退出。"
     else:
         return {}
+    if state.get("network") == "offline":
+        hint += "用户此前要求离线，未解除时不要联网。"
     return dict(hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=hint))
 
 
@@ -153,15 +160,19 @@ def main():
         except (ValueError, AttributeError, KeyError, TypeError, OSError, RecursionError):
             return {}
     root = profile.data_root()
-    path = state_file(root, os.environ.get("CODEX_THREAD_ID"))
-    with storage.lock(root, write=args.command != "show"):
+    name = state_name(os.environ.get("CODEX_THREAD_ID"))
+    # Reuse the root mutex only. Local thread state is outside the backup
+    # transaction, and damaged history must never block pausing or exiting.
+    with storage.lock(root, write=args.command != "show", recovery=True):
+        path = storage.runtime(root, name)
         state = read(path)
         if args.command == "show":
             return locate(root, state)
         new = change(state, args)
         if state != new:
             storage.atomic_write(path, storage.encode(new))
-        return dict(status=new["status"], mode=new["mode"], stage=new["stage"])
+        return dict(status=new["status"], mode=new["mode"], stage=new["stage"],
+                    network=new.get("network", "default"))
 
 
 if __name__ == "__main__":

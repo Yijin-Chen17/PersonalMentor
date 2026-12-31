@@ -136,6 +136,41 @@ class DataTest(unittest.TestCase):
         self.apply(6, facts={"new": fact("new")}, ok=False)
         self.assertNotIn("独立解释 a".encode(), self.db.read_bytes())
 
+    def test_forgetting_blocks_replay_through_existing_id_and_same_patch(self):
+        self.apply(facts={"old": fact("private"), "other": fact("keep")})
+        self.assertIn("forgotten", self.apply(1, remove=["old"], facts={"other": fact("private")}, ok=False))
+        self.apply(1, remove=["old"])
+        error = self.apply(2, facts={"other": fact("private")}, ok=False)
+        self.assertIn("forgotten", error)
+        self.assertEqual(self.profile()["facts"]["other"]["event"], "project:keep")
+
+    def test_legacy_unscoped_event_marker_retains_protection(self):
+        import hashlib
+        self.apply(facts={"keep": fact("public")})
+        meta = json.loads(self.meta.read_bytes())
+        meta["removed"] = [hashlib.sha256(json.dumps(["source", "secret", None]).encode()).hexdigest()]
+        self.meta.write_text(json.dumps(meta))
+        self.assertIn("forgotten", self.apply(1, facts={"alias": fact("secret")}, ok=False))
+        feedback = dict(kind="feedback", topic="网络", text="示例", event="feedback:secret")
+        self.assertIn("forgotten", self.apply(1, facts={"feedback": feedback}, ok=False))
+
+    def test_old_snapshot_without_markers_cannot_reactivate_erased_event(self):
+        self.run_cli("put", "NOTES.md", "--expected", "absent", payload="initial")
+        old_id = self.run_cli("backup")["snapshot"]
+        self.apply(0, facts={"private": fact("secret")})
+        self.apply(1, remove=["private"])
+        # Recreate the format of an older snapshot created without any profile.
+        import hashlib
+        with closing(sqlite3.connect(self.db)) as db, db:
+            old = json.loads(db.execute("SELECT manifest FROM snapshots WHERE id=?", (old_id,)).fetchone()[0])
+            raw = json.dumps({"NOTES.md": old["NOTES.md"]}).encode()
+            db.execute("UPDATE snapshots SET manifest=?,checksum=? WHERE id=?",
+                       (raw, hashlib.sha256(raw).hexdigest(), old_id))
+        preview = self.run_cli("restore", old_id)
+        self.run_cli("restore", old_id, "--apply", preview["token"])
+        error = self.apply(self.profile()["revision"], facts={"alias": fact("secret")}, ok=False)
+        self.assertIn("forgotten", error)
+
     def test_restore_token_is_bound_to_preview_and_files(self):
         self.apply(facts={"a": fact("a")})
         snap = self.run_cli("backup")["snapshot"]

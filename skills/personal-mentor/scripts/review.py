@@ -48,7 +48,7 @@ def replay(rows, today):
                 independent.append(key)
                 if link in anchors:
                     passed = True
-            elif fact["kind"] == "miss" or (fact["kind"] == "assisted" and link):
+            elif fact["kind"] == "miss" or (fact["kind"] == "assisted" and link in anchors):
                 mistakes.append(key)
         if not anchors:
             if not independent:
@@ -84,13 +84,14 @@ def select(data, today, *, skill=None, context=None, actions=None, exclude=(),
            auto=False, overview=False, limit=3):
     groups, seen_today, existing = {}, set(), set()
     reviewed = False
+    stamp = today.isoformat()
     for key, fact in data["facts"].items():
         p = fact.get("performance")
         if not p or date.fromisoformat(fact["date"]) > today:
             continue
-        if fact["date"] == today.isoformat():
+        if fact["date"] == stamp:
             seen_today.add(p["skill"])
-            if "retest" in p:
+            if "retest" in p and mastery.same_retest_scope(p, data["facts"][p["retest"]]["performance"]):
                 reviewed = True
         if p["skill"] in exclude or (skill and skill != p["skill"]):
             continue

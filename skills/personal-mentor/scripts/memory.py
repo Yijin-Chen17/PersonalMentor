@@ -1,7 +1,6 @@
 """Bounded, read-only learning context. The optional index contains only external vocabulary."""
 
 import argparse
-from collections import defaultdict
 from datetime import date
 import json
 from pathlib import Path
@@ -111,23 +110,13 @@ def core(root, learner):
     notes = doc(root, "NOTES.md")
     if notes:
         yield note("NOTES.md", notes, "preferences")
-    latest = sorted(learner["facts"].items(), key=lambda pair: pair[1]["date"])
+    latest = sorted(((k, f) for k, f in learner["facts"].items() if f["kind"] == "self"),
+                    key=lambda pair: pair[1]["date"])
     seen = set()
     for key, f in reversed(latest):
-        if f["kind"] == "self" and (f["topic"], f["text"]) not in seen:
+        if (f["topic"], f["text"]) not in seen:
             seen.add((f["topic"], f["text"]))
             yield dict(source="fact/" + key, kind="self", topic=f["topic"], date=f["date"], text=f["text"])
-
-
-def groups(learner):
-    result = defaultdict(list)
-    for key, f in learner["facts"].items():
-        p = f.get("performance")
-        if p:
-            result[p["skill"], p["action"]].append((key, f))
-    for rows in result.values():
-        rows.sort(key=lambda pair: pair[1]["date"])
-    return result
 
 
 def summary(skill, action, rows):
@@ -172,27 +161,40 @@ def task(root, learner, args):
         for field in ("caution", "reuse"):
             if advice[field]:
                 yield dict(source="fact/" + advice[field]["refs"][0], **advice[field])
-    for (skill, action), rows in groups(learner).items():
-        if skill in skills or any(f["topic"] == topic for _, f in rows):
+    relevant = {(f["performance"]["skill"], f["performance"]["action"])
+                for f in learner["facts"].values() if "performance" in f and f["topic"] == topic}
+    for (skill, action), rows in mastery.groups(learner, skills | {k for k, _ in relevant}).items():
+        if skill in skills or (skill, action) in relevant:
             yield summary(skill, action, rows)
+    archived_views, closed = archived_entries(learner)
     for key, view in learner["views"].items():
-        if view["topic"] == topic and view["kind"] == "active" and not resolved(view, learner):
+        if view["topic"] == topic and view["kind"] == "active" and key not in archived_views:
             yield dict(source="view/" + key, kind="active", text=view["text"], date=view["date"])
-    closed = resolved_misses(learner)
-    for key, f in reversed(list(learner["facts"].items())):
+    for key in reversed(learner["facts"]):
+        f = learner["facts"][key]
         if f["topic"] == topic and "performance" not in f and key not in closed:
             yield dict(source="fact/" + key, kind=f["kind"], date=f["date"], text=f["text"])
 
 
-def resolved_misses(learner):
-    return {k for v in learner["views"].values() if v["kind"] == "resolved"
-            for k in v["refs"] if learner["facts"][k]["kind"] == "miss"}
-
-
-def resolved(view, learner):
-    return any(v["kind"] == "resolved" and v["topic"] == view["topic"]
-               and v["date"] >= view["date"] and set(view["refs"]) <= set(v["refs"])
-               for v in learner["views"].values())
+def archived_entries(learner):
+    """Index resolutions by evidence instead of scanning every view per active issue."""
+    index, archived, misses = {}, set(), set()
+    for key, view in learner["views"].items():
+        if view["kind"] != "resolved":
+            continue
+        archived.add(key)
+        refs = frozenset(view["refs"])
+        for ref in refs:
+            index.setdefault((view["topic"], ref), []).append((view["date"], refs))
+            if learner["facts"][ref]["kind"] == "miss":
+                misses.add(ref)
+    if index:
+        for key, view in learner["views"].items():
+            if view["kind"] == "active":
+                possible = index.get((view["topic"], view["refs"][0]), ())
+                if any(when >= view["date"] and refs.issuperset(view["refs"]) for when, refs in possible):
+                    archived.add(key)
+    return archived, misses
 
 
 def files(root):
@@ -213,43 +215,25 @@ def files(root):
                     yield f"topics/{folder.name}/{leaf}", kind
 
 
-def candidates(root, learner, archived, terms):
-    """Yield display data separately from searchable material."""
+def candidates(root, learner, archived, terms, archived_views, closed):
+    """Keep individual observations separate until after ranking."""
     facts = learner["facts"]
-    closed = resolved_misses(learner)
     for key, view in learner["views"].items():
-        done = view["kind"] == "resolved" or (view["kind"] == "active" and resolved(view, learner))
+        done = key in archived_views
         if done == archived:
             yield (dict(source="view/" + key, kind=view["kind"], topic=view["topic"], date=view["date"],
                         text=view["text"], archived="resolved" if done else None),
                    view["topic"] + " " + view["text"])
-    # Map explicit event markers to their display row. One project task can
-    # demonstrate multiple actions, so never fold an ambiguous reference.
-    events = defaultdict(list)
-    if not archived:
-        for (skill, action), rows in groups(learner).items():
-            # The complete history still determines level and recheck status.
-            visible = [(k, f) for k, f in rows if k not in closed]
-            if visible:
-                details = [(k, " ".join([f["topic"], f["performance"]["context"], f["text"]]))
-                           for k, f in reversed(visible)]
-                key, _ = max(details, key=lambda item: len(terms.intersection(vectors.terms(item[1]))))
-                row = summary(skill, action, rows)
-                row.update(source="fact/" + key, topic=facts[key]["topic"])
-                for _, f in visible:
-                    events[f["event"]].append(row)
-                yield row, " ".join([skill, action] + [text for _, text in details])
-    seen = set()
-    for key, f in reversed(sorted(facts.items(), key=lambda pair: pair[1]["date"])):
-        if (key in closed) != archived or ("performance" in f and not archived):
+    for key, f in facts.items():
+        if (key in closed) != archived:
             continue
-        fingerprint = (f["kind"], f["topic"], f["text"])
-        if fingerprint in seen:
-            continue
-        seen.add(fingerprint)
-        row = dict(source="fact/" + key, kind=f["kind"], topic=f["topic"], date=f["date"], text=f["text"])
-        events[f["event"]].append(row)
-        yield row, f["topic"] + " " + f["text"] + " " + f.get("teaching", {}).get("method", "")
+        if "performance" in f and not archived:
+            p = f["performance"]
+            # A bare ID avoids constructing a report for every non-matching fact.
+            yield key, " ".join((p["skill"], p["action"], f["topic"], p["context"], f["text"]))
+        else:
+            row = dict(source="fact/" + key, kind=f["kind"], topic=f["topic"], date=f["date"], text=f["text"])
+            yield row, f["topic"] + " " + f["text"] + " " + f.get("teaching", {}).get("method", "")
     completed = set()
     for name, kind in files(root):
         text = doc(root, name)
@@ -261,55 +245,119 @@ def candidates(root, learner, archived, terms):
             state = state or "archived"
         if not text or bool(state) != archived:
             continue
-        signature = (kind, text.strip()) if kind == "record" else name
-        if signature in seen:
-            continue
-        seen.add(signature)
         row = note(name, text, kind)
         row.update(date=dated(text), text=excerpt(text, terms), archived=state)
         if kind == "record":
             markers = set(re.findall(r"\b(?:chat|quiz|project|material|feedback):[\w.-]+", text))
             if len(markers) == 1:
-                related = events.get(markers.pop(), [])
-                if len(related) == 1:
-                    row["related"] = related[0]["source"]
+                row["event"] = markers.pop()
+            row["_body"] = storage.digest(text.strip().encode())
         yield row, name.split("/")[1] + " " + text
 
 
-def search(root, learner, args):
-    query = vectors.normalize(" ".join(args.query)).strip()
-    terms = set(vectors.terms(query))
-    archived = args.command == "archive"
-    check(terms or (archived and not query), "Enter a search term")
-    rows = list(candidates(root, learner, archived, terms))
-    semantic = None
-    if args.semantic and query:
-        semantic = vectors.similarities(root, query, (text for _, text in rows))
-    today = date.today()
-    matches = []
-    for i, (row, text) in enumerate(rows):
+def resolve_records(matches, learner, archived, closed):
+    """Bind an explicit event to its own ID, never the newest ID in the same skill."""
+    wanted = {row["event"] for _, _, row in matches if "event" in row}
+    if not wanted:
+        return
+    links = {}
+    for key, f in learner["facts"].items():
+        event = f["event"]
+        if event in wanted:
+            links[event] = None if event in links or (key in closed) != archived else "fact/" + key
+    for _, _, row in matches:
+        ref = links.get(row.get("event"))
+        if ref:
+            row["related"] = ref
+
+
+class Query:
+    def __init__(self, text):
+        self.text = vectors.normalize(text).strip()
+        self.terms = set(vectors.terms(self.text))
+        # Match Latin identifiers at word boundaries, including next to Chinese.
+        word = r"[^\W_\u3400-\u9fff]"
+        left = f"(?<!{word})" if re.match(word, self.text) else ""
+        right = f"(?!{word})" if re.match(word, self.text[-1:]) else ""
+        self.boundary = re.compile(left + re.escape(self.text) + right) if left or right else None
+        self.han = bool(re.fullmatch(r"[\u3400-\u9fff]{1,16}", self.text))
+
+    def match(self, text, similarity):
+        if not self.text:
+            return 1, "archive"
         normal = vectors.normalize(text)
-        overlap = len(terms.intersection(vectors.terms(normal))) / max(1, len(terms))
-        exact = query in normal
-        similarity = semantic[i] if semantic is not None else 0
-        if not exact and not overlap and similarity < 0.65:
+        if self.text in normal and (not self.boundary or self.boundary.search(normal)):
+            return 3 + max(0, similarity), "phrase"
+        if self.han:
+            # Short Han queries already consist of exact adjacent pairs.
+            hits = sum(term in normal for term in self.terms)
+        else:
+            hits = len(self.terms.intersection(vectors.terms(normal)))
+        if hits:
+            return hits / len(self.terms) + max(0, similarity), "keyword"
+        if similarity >= 0.65:
+            return similarity, "semantic"
+        return 0, None
+
+
+def search(root, learner, args):
+    query = Query(" ".join(args.query))
+    archived = args.command == "archive"
+    check(query.terms or (archived and not query.text), "Enter a search term")
+    archived_views, closed = archived_entries(learner)
+    rows = candidates(root, learner, archived, query.terms, archived_views, closed)
+    semantic = None
+    if args.semantic and query.text:
+        rows = list(rows)
+        semantic = vectors.similarities(root, query.text, (text for _, text in rows))
+
+    today = date.today()
+    matches, best = [], {}
+    for i, (row, text) in enumerate(rows):
+        score, match = query.match(text, semantic[i] if semantic is not None else 0)
+        if not match:
             continue
-        score = 2 * exact + overlap + max(0, similarity)
-        if row["kind"] in ("self", "material"):
+        performance = isinstance(row, str)
+        entry = learner["facts"][row] if performance else row
+        if entry["kind"] in ("self", "material"):
             score *= 0.85
-        elif row["kind"] == "performance" and row["independent"]:
+        elif performance and entry["kind"] == "independent":
             score *= 1.1
-        when = row.get("date")
-        if when and row["kind"] not in ("mission", "self", "notes"):
+        when = entry.get("date") or ""
+        if when and entry["kind"] not in ("mission", "self", "notes"):
             days = max(0, (today - date.fromisoformat(when)).days)
             score *= 0.5 + 0.5 * 2 ** (-days / 180)
-        row["match"] = "phrase" if exact and query else ("keyword" if overlap else
-                                                       "semantic" if query else "archive")
-        matches.append((score, when or "", row))
+        if performance:
+            p = entry["performance"]
+            scope = p["skill"], p["action"]
+            if scope not in best or (score, when) >= best[scope][:2]:
+                best[scope] = (score, when, row, match)
+        else:
+            row["match"] = match
+            matches.append((score, when, row))
+
+    # Aggregate only scopes that matched. Keep source and date tied to the hit.
+    if best:
+        history = mastery.groups(learner, {skill for skill, _ in best})
+        for scope, (score, when, key, match) in best.items():
+            row = summary(*scope, history[scope])
+            if when != row["date"]:
+                row.update(latest_date=row["date"], date=when)
+            row.update(source="fact/" + key, topic=learner["facts"][key]["topic"], match=match)
+            matches.append((score, when, row))
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    # Multiple accounts of one observation should occupy one result slot.
-    merged = {}
+    resolve_records(matches, learner, archived, closed)
+    merged, seen = {}, set()
     for _, _, row in matches:
+        if row["kind"] == "record":
+            signature = row.pop("_body")
+        elif row["source"].startswith("fact/") and row["kind"] != "performance":
+            signature = (row["kind"], row["topic"], row["text"])
+        else:
+            signature = row["source"]
+        if signature in seen:
+            continue
+        seen.add(signature)
         identity = row.get("related", row["source"])
         if identity not in merged:
             merged[identity] = row
@@ -323,9 +371,7 @@ def search(root, learner, args):
 
 def growth(learner, skill):
     history = []
-    for (name, action), rows in groups(learner).items():
-        if name != skill:
-            continue
+    for (name, action), rows in mastery.groups(learner, {skill}).items():
         yield summary(skill, action, rows)
         for key, f in rows:
             p = f["performance"]
@@ -375,6 +421,8 @@ def main():
         return vectors.build(root, args.model)
     check(1 <= args.limit <= 100, "Limit must be 1 to 100")
     with storage.lock(root):
+        if args.command == "source" and not args.name.startswith(("fact/", "view/")):
+            return packet(args, source(root, None, args.name))
         learner = profile.load(root / storage.CORE)
         if args.command == "core":
             return packet(args, list(core(root, learner)))

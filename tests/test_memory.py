@@ -108,7 +108,10 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(self.cli("search", "timeout1")["total"], 0)
         self.assertNotIn("timeout1", str(self.cli("task", "网络")))
         self.assertIn("timeout1", str(self.cli("archive")))
+        self.write("learning-records/0001-extra.md", "额外说明 project:timeout1")
+        self.assertNotIn("related", self.cli("search", "额外说明")["items"][0])
         self.patch(1, remove=["c"])
+        self.assertEqual(self.cli("search", "额外说明")["items"][0]["related"], "fact/a")
         self.assertIn("timeout1", str(self.cli("search", "timeout1")))
 
     def test_growth_consolidates_actions_by_scope_and_recomputes_after_forgetting(self):
@@ -146,6 +149,51 @@ class MemoryTest(unittest.TestCase):
         self.assertIn(path, str(result))
         self.assertEqual(self.cli("search", "案例注释")["items"][0]["source"], path)
         self.assertEqual(self.cli("growth", "重试")["items"][0]["independent"], 1)
+
+    def test_record_links_to_actual_event_not_latest_in_skill(self):
+        self.patch(0, facts=dict(old=fact("old", performance=performance("上传")),
+                                 new=fact("new", performance=performance("页面"))))
+        self.write("learning-records/0001-a.md", "独有短语 project:old")
+        result = self.cli("search", "独有短语")["items"][0]
+        self.assertEqual(result["related"], "fact/old")
+        self.assertNotIn("fact/new", str(result))
+
+    def test_search_prefers_full_phrase_and_dates_the_matching_observation(self):
+        self.patch(0, facts=dict(
+            old=dict(fact("old", performance=performance("上传")), text="回调顺序"),
+            new=dict(fact("new", performance=performance("页面")), text="回调、调顺、顺序")))
+        learner = json.loads((self.root / "learner.json").read_bytes())
+        learner["facts"]["old"]["date"] = "2020-01-01"
+        self.write("learner.json", json.dumps(learner))
+        hit = self.cli("search", "回调顺序")["items"][0]
+        self.assertEqual(hit["source"], "fact/old")
+        self.assertEqual(hit["date"], "2020-01-01")
+        self.assertEqual(hit["latest_date"], learner["facts"]["new"]["date"])
+        self.assertEqual(hit["attempts"], 2)
+
+    def test_semantic_match_preserves_exact_source_within_one_action(self):
+        self.patch(0, facts=dict(
+            old=dict(fact("old", performance=performance("上传")), text="图像"),
+            new=dict(fact("new", performance=performance("页面")), text="考试")))
+        model = self.root.parent / "terms.vec"
+        model.write_text("3 2\n图片 1 0\n图像 1 0.1\n考试 0 1\n")
+        self.cli("index", str(model))
+        result = self.cli("search", "图片", "--semantic")["items"]
+        self.assertEqual([r["source"] for r in result], ["fact/old"])
+
+    def test_code_identifier_boundaries(self):
+        self.write("learning-records/0001-a.md", "Django email")
+        self.write("learning-records/0002-b.md", "学 Go 和 AI")
+        for term in ("Go", "ai"):
+            rows = self.cli("search", term)["items"]
+            self.assertEqual([row["source"] for row in rows], ["learning-records/0002-b.md"])
+
+    def test_source_document_is_independent_of_profile_validation(self):
+        self.write("NOTES.md", "只查看笔记")
+        self.write("learner.json", "broken")
+        self.assertEqual(self.cli("source", "NOTES.md")["text"], "只查看笔记")
+        self.cli("source", "fact/does-not-exist", ok=False)
+        self.cli("core", ok=False)
 
     def test_modified_preference_beyond_excerpt_invalidates_tag(self):
         text = "偏好" * 150

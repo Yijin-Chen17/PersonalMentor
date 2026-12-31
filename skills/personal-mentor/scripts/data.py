@@ -50,6 +50,7 @@ def restore(root, args):
         check(db is not None, "No local snapshots")
         saved = storage.snapshot(db, args.number)
     live = storage.inventory(root)
+    removed = set()
     if META in live:
         try:
             header = storage.decode(live[META])
@@ -57,6 +58,9 @@ def restore(root, args):
             header = None
         if isinstance(header, dict) and "version" in header:
             check(header["version"] == fmt.VERSION, "Refusing to replace an unsupported data version")
+            markers = header.get("removed")
+            if isinstance(markers, list):
+                removed.update(v for v in markers if isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v))
     if args.file:
         check(args.file in saved, "File is not in this snapshot")
         scope = {CORE, META} if args.file in (CORE, META) else {args.file}
@@ -64,7 +68,12 @@ def restore(root, args):
         scope = set(saved) | set(live)
     targets = {k: saved.get(k) for k in scope if saved.get(k) != live.get(k)}
     if targets.keys() & {CORE, META}:
-        data, meta, _ = fmt.unpack(saved)
+        # Older before-sync snapshots could predate any local profile. Rolling
+        # back to them must never roll back a subsequent erasure.
+        recovered = dict(saved)
+        if removed:
+            profile.sanitize(recovered, (), removed)
+        data, meta, _ = fmt.unpack(recovered)
         profile.validate(data)
         data["revision"] = max(data["revision"], revision(live.get(CORE))) + 1
         targets.update(fmt.pack(data, meta))

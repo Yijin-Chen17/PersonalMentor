@@ -114,7 +114,9 @@ def reflect(data, domain=None, situation=None, knowledge=None, stage=(), show_al
         suggestion = decide(rows, facts, dict(scope))
         if suggestion:
             s = suggestion["scope"]
-            priority = ("situation" in s, "domain" in s, "type" in s, rows[-1][1]["date"])
+            # A newer observation with unknown signals cannot refresh old guidance.
+            latest = facts[suggestion["refs"][0]]["date"]
+            priority = ("situation" in s, "domain" in s, "type" in s, latest)
             ranked.append((priority, dict(suggestion, method=method)))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     # A more specific counterexample must also suppress the general version

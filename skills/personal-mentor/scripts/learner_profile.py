@@ -17,6 +17,13 @@ from storage import check, outside_skill as check_data_dir
 
 KINDS = {"self", "material", "miss", "assisted", "independent", "feedback"}
 VIEWS = {"ability", "active", "resolved", "strategy"}
+ENTRY_ID = re.compile(r"[\w-]{1,64}")
+EVENT = re.compile(r"(chat|quiz|project|material|feedback):[\w.-]{1,80}")
+FACT_FIELDS = {"kind", "topic", "text", "event"}
+VIEW_FIELDS = {"kind", "topic", "text", "refs"}
+FACT_INPUT = FACT_FIELDS | {"performance", "teaching"}
+FACT_STORED = FACT_INPUT | {"date"}
+VIEW_STORED = VIEW_FIELDS | {"date"}
 ABSOLUTES = re.compile(
     r"彻底掌握|完美掌握|完全理解|完全掌握|专家|总是|从来不|"
     r"\b(always|never|mastered|expert in|fully understands)\b", re.I
@@ -33,21 +40,19 @@ def validate(data):
             check(isinstance(row, dict) and isinstance(row.get("date"), str),
                   f"Malformed stored entry: {key}")
             date.fromisoformat(row["date"])
-            item = {k: v for k, v in row.items() if k != "date"}
             if group == "facts":
-                validate_fact(key, item)
+                validate_fact(key, row, stored=True)
             else:
-                validate_view(key, item, data["facts"], stored=True)
+                validate_view(key, row, data["facts"], stored=True)
     mastery.validate_observations(data["facts"])
     teaching.validate_links(data["facts"])
     return data
 
 
-def validate_entry(key, entry, kinds, field, optional=()):
-    check(re.fullmatch(r"[\w-]{1,64}", key), "Invalid entry ID")
-    fields = {"kind", "topic", "text", field}
-    check(isinstance(entry, dict) and fields <= entry.keys() <= fields.union(optional),
-          f"{key}: expected kind, topic, text, {field}")
+def validate_entry(key, entry, kinds, required, allowed):
+    check(ENTRY_ID.fullmatch(key), "Invalid entry ID")
+    if not isinstance(entry, dict) or not required <= entry.keys() <= allowed:
+        raise ValueError(f"{key}: expected {', '.join(sorted(required))}")
     check(entry["kind"] in kinds, f"{key}: unknown kind")
     for name, limit in (("topic", 64), ("text", 240)):
         value = entry[name]
@@ -57,10 +62,9 @@ def validate_entry(key, entry, kinds, field, optional=()):
         check(not ABSOLUTES.search(entry["text"]), f"{key}: use observable, scoped wording")
 
 
-def validate_fact(key, item):
-    validate_entry(key, item, KINDS, "event", ("performance", "teaching"))
-    check(isinstance(item["event"], str) and
-          re.fullmatch(r"(chat|quiz|project|material|feedback):[\w.-]{1,80}", item["event"]),
+def validate_fact(key, item, stored=False):
+    validate_entry(key, item, KINDS, FACT_FIELDS, FACT_STORED if stored else FACT_INPUT)
+    check(isinstance(item["event"], str) and EVENT.fullmatch(item["event"]),
           f"{key}: invalid event")
     if item["event"].startswith("material:"):
         check(item["kind"] == "material", f"{key}: materials only document reported experience")
@@ -73,11 +77,12 @@ def validate_fact(key, item):
 
 
 def validate_view(key, view, facts, stored=False):
-    validate_entry(key, view, VIEWS, "refs")
+    validate_entry(key, view, VIEWS, VIEW_FIELDS, VIEW_STORED if stored else VIEW_FIELDS)
     refs = view["refs"]
     check(isinstance(refs, list) and refs and all(r in facts for r in refs),
           f"{key}: missing or unknown evidence")
-    view["refs"] = sorted(set(refs))
+    if not stored:
+        view["refs"] = sorted(set(refs))
     evidence = [facts[r] for r in view["refs"]]
     # Already stored notes may predate globally scoped task IDs.
     event_id = (lambda f: f["event"]) if stored else mastery.task
@@ -200,13 +205,15 @@ def data_root():
     return root
 
 
-def sanitize(files, remove, withdraw, removed):
+def sanitize(files, withdraw, removed):
     """Remove forgotten entries and dependent inferences from historical snapshots."""
     data, meta, _ = fmt.unpack(files)
     validate(data)
-    patch = dict(revision=data["revision"],
-                 remove=sorted(set(remove) & (data["facts"].keys() | data["views"].keys())),
-                 withdraw=[k for k in withdraw if "teaching" in data["facts"].get(k, {})])
+    facts = data["facts"]
+    forget = {k for k in facts.keys() | data["views"].keys() if fmt.marker(k) in removed}
+    forget.update(k for k, row in facts.items() if not removed.isdisjoint(fmt.sources(row)))
+    patch = dict(revision=data["revision"], remove=sorted(forget),
+                 withdraw=[k for k in withdraw if k not in forget and "teaching" in facts.get(k, {})])
     clean, _, _ = apply(data, patch)
     files.update(fmt.pack(clean, meta, removed))
 
@@ -217,12 +224,12 @@ def persist(root, changes, *, updated=None, remove=(), withdraw=(), reason="befo
     old, meta, _ = fmt.unpack(original)
     validate(old)
     data = updated if updated is not None else old
-    fmt.protect(meta, old, data)
     removed = {fmt.marker(k) for k in remove}
-    removed.update(fmt.source(old["facts"][k]) for k in remove if k in old["facts"])
+    removed.update(fmt.sources(old["facts"][k])[0] for k in remove if k in old["facts"])
+    fmt.protect(meta, old, data, removed)
     if remove or withdraw:
         def scrub(files):
-            sanitize(files, remove, withdraw, removed)
+            sanitize(files, withdraw, removed)
     if withdraw:
         from sync_model import mark_erased
         finalize = mark_erased({"teaching/" + k: None for k in withdraw})

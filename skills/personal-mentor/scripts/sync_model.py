@@ -16,7 +16,10 @@ import storage
 from storage import CORE, META, check, decode, digest, encode
 
 
-PROTOCOL = 1
+# Wire v2 distinguishes feedback from observations sharing one task. Neither
+# the local version vectors nor their device identity need migration.
+PROTOCOL = 2
+INDEX_VERSION = 1
 ASSETS = {".md", ".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg",
           ".webp", ".gif", ".pdf", ".woff", ".woff2", ".avif", ".mp3", ".mp4", ".webm"}
 ENTRY = re.compile(r"(fact|view|teaching)/([\w-]{1,64})")
@@ -43,7 +46,7 @@ def split(files):
         perf = fact.get("performance", {})
         links = {k: fmt.token(facts[perf[k]]) for k in mastery.LINKS if k in perf}
         name = "fact/" + key
-        sources[name] = fmt.source(fact)
+        sources[name] = fmt.sources(fact)
         items[name] = canonical([dict_without(fact, "teaching"), links])
         if "teaching" in fact:
             t = fact["teaching"]
@@ -81,7 +84,7 @@ def load_index(db):
     row = db.execute("SELECT body,checksum FROM sync_state WHERE id=1").fetchone()
     check(row and digest(row[0]) == row[1], "Corrupt sync index")
     index = decode(row[0])
-    check(index["version"] == PROTOCOL and hexid(index["node"], 32), "Unknown sync index")
+    check(index["version"] == INDEX_VERSION and hexid(index["node"], 32), "Unknown sync index")
     return index
 
 
@@ -100,7 +103,7 @@ def advance(clock, node):
 def mark_erased(changes):
     """Record explicit history erasure even before the first pairing."""
     def finalize(db):
-        index = load_index(db) or dict(version=PROTOCOL, node=uid(), rows={})
+        index = load_index(db) or dict(version=INDEX_VERSION, node=uid(), rows={})
         for name, raw in changes.items():
             key = identity(name)
             old = index["rows"].get(key, {})
@@ -167,7 +170,7 @@ class Replica:
     def reserve(self):
         # The remote may commit even if its acknowledgement never arrives. A later
         # offline edit must not reuse the counter sent for this particular content.
-        observed = dict(version=PROTOCOL, node=self.header["node"],
+        observed = dict(version=INDEX_VERSION, node=self.header["node"],
                         rows={k: dict_without(r, "name", "source", "refs")
                               for k, r in self.header["rows"].items()})
         if observed == self.saved:
@@ -191,12 +194,13 @@ class Replica:
                 items[name] = raw
         self.future = rebuild(self.files, self.items, items, plan)
         actual, sources, removed = split(self.future)
+        self.removed = set(removed)
         rows = {}
         self.purged = set()
         for key, row in plan["rows"].items():
             name = row["name"]
             if name in sources:
-                check(sources[name] == row["source"] and sources[name] not in removed,
+                check(sources[name] == row["source"] and self.removed.isdisjoint(sources[name]),
                       "Unexpected or forgotten event")
             sha = digest(actual[name]) if name in actual else None
             clock = row["clock"]
@@ -208,8 +212,7 @@ class Replica:
             old = self.header["rows"].get(key, {})
             if set(row["erased"]) - set(old.get("erased", ())):
                 self.purged.add(key)
-        self.index = dict(version=PROTOCOL, node=self.header["node"], rows=rows)
-        self.removed = set(removed)
+        self.index = dict(version=INDEX_VERSION, node=self.header["node"], rows=rows)
         order = [name for name in actual if name.startswith("fact/")]
         self.proof = fmt.token([storage.hashes(actual), order, removed, rows])
         with storage.lock(self.root):
@@ -221,14 +224,11 @@ class Replica:
         for name in list(files):
             if document(name) and identity(name) in self.purged:
                 files.pop(name)
-        if CORE in files or META in files:
-            learner, _, _ = fmt.unpack(files)
-            facts = learner["facts"]
-            forget = {k for k in facts.keys() | learner["views"].keys()
-                      if fmt.marker(k) in self.removed}
-            forget.update(k for k, row in facts.items() if fmt.source(row) in self.removed)
-            withdraw = [k for k in facts if identity("teaching/" + k) in self.purged and k not in forget]
-            profile.sanitize(files, forget, withdraw, self.removed)
+        # Even a pre-pairing snapshot with no profile needs the tombstones.
+        if self.removed or CORE in files or META in files:
+            facts = fmt.unpack(files)[0]["facts"] if self.purged else ()
+            withdraw = [k for k in facts if identity("teaching/" + k) in self.purged]
+            profile.sanitize(files, withdraw, self.removed)
 
     def commit(self):
         with storage.lock(self.root, write=True):
@@ -248,7 +248,7 @@ class Replica:
 
 def validate_header(header):
     check(header["version"] == PROTOCOL and hexid(header["node"], 32) and hexid(header["stamp"]),
-          "Incompatible sync protocol")
+          "Incompatible sync protocol. Update both peers to a version supporting protocol 2.")
     check(isinstance(header["removed"], list) and all(hexid(x) for x in header["removed"]),
           "Invalid removal markers")
     facts = set()
@@ -259,7 +259,8 @@ def validate_header(header):
                   and (ENTRY.fullmatch(name) or name == "extensions" or document(name)))),
               "Invalid sync entry or path")
         if name and name.startswith("fact/"):
-            check(hexid(row["source"]), "Missing event marker")
+            check(isinstance(row["source"], list) and len(row["source"]) == 2
+                  and all(hexid(v) for v in row["source"]), "Missing event marker")
             facts.add(name)
         else:
             check(row["source"] is None, "Invalid source")
@@ -300,7 +301,7 @@ def reconcile(left, right, choices):
                  and fmt.marker(n.split("/")[1]) in removed}
     for rows in (a, b):
         for r in rows.values():
-            if r["source"] in removed:
+            if r["source"] and not removed.isdisjoint(r["source"]):
                 forgotten.add(r["name"].split("/")[1])
     result, conflicts, resolved = {}, [], {}
     for key in sorted(a.keys() | b.keys()):

@@ -19,8 +19,14 @@ def marker(key):
     return token(["entry", key])
 
 
-def source(fact):
-    return token(["source", mastery.task(fact), fact.get("performance", {}).get("action")])
+def sources(fact):
+    """Write the first marker. Also recognize older unscoped task erasures."""
+    task = mastery.task(fact)
+    performance = fact.get("performance", {})
+    action = performance.get("action")
+    previous = token(["source", task, action])
+    role = "feedback" if fact["kind"] == "feedback" else "observation"
+    return [token(["source", task, role, performance.get("skill"), action]), previous]
 
 
 def binding(facts, key, teaching):
@@ -60,8 +66,9 @@ def unpack(files):
             check(meta["revision"] < data["revision"], "Inconsistent teaching extension")
             detached.append(key)
     removed = set(meta.get("removed", []))
-    check(not any(marker(k) in removed for k in facts.keys() | data["views"].keys()),
-          "A legacy writer restored a removed ID. Reconcile before continuing.")
+    if removed:
+        check(not any(marker(k) in removed for group in (facts, data["views"]) for k in group),
+              "A legacy writer restored a removed ID. Reconcile before continuing.")
     return data, meta, detached
 
 
@@ -91,12 +98,14 @@ def current(root):
     return files
 
 
-def protect(meta, old, updated):
-    removed = set(meta.get("removed", []))
+def protect(meta, old, updated, erased=()):
+    removed = set(meta.get("removed", ())).union(erased)
     if not removed:
         return
     for name in ("facts", "views"):
-        for k in updated[name].keys() - old[name].keys():
+        for k, row in updated[name].items():
+            if row == old[name].get(k):
+                continue
             check(marker(k) not in removed and
-                  (name == "views" or source(updated[name][k]) not in removed),
-                  "A forgotten entry or event cannot be replayed. Use a fresh observation.")
+                  (name == "views" or removed.isdisjoint(sources(row))),
+                  f"{k}: A forgotten entry or event cannot be replayed. Check the event ID.")

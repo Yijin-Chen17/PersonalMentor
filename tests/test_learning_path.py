@@ -112,6 +112,22 @@ class PathTest(unittest.TestCase):
         self.cli(dict(revision=2, facts={"new": observation("new")}), learner=True)
         self.assertEqual(self.cli()["status"]["order"]["state"], "review")
 
+    def test_shared_action_reports_keep_each_step_scoped(self):
+        search = dict(self.order, id="search", context="搜索")
+        other = dict(self.order, id="other", skill="任务取消")
+        unknown = dict(self.order, id="unknown", skill="未练习")
+        self.cli(dict(revision=0, steps=[search, other, self.order, unknown]))
+        first = observation("a")
+        second = observation("b", kind="miss", context="搜索")
+        third = observation("c")
+        third["performance"]["skill"] = "任务取消"
+        self.cli(dict(revision=0, facts=dict(a=first, b=second, c=third)), learner=True)
+        status = self.cli()["status"]
+        self.assertEqual(status["order"]["evidence"], {"explain": ["a"]})
+        self.assertEqual(status["other"]["evidence"], {"explain": ["c"]})
+        self.assertEqual(status["search"]["recheck"], {"explain": ["b"]})
+        self.assertEqual(status["unknown"]["probe"], [])
+
     def test_same_id_correction_and_forgetting(self):
         self.accept_order()
         before = self.path.read_bytes()

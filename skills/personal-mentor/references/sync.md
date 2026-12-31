@@ -4,7 +4,9 @@
 
 ## 先比对
 
-两端都需有支持此协议的导师源码及 Python 3.8+。发起端使用系统 OpenSSH，沿用已验证主机的非交互登录。对端默认执行 `~/.agents/skills/personal-mentor/scripts/sync.py`，可用 `--remote-skill` 指定 Skill 目录绝对路径。两端各自使用 `PERSONAL_MENTOR_HOME` 或默认 `~/.personal-mentor`，可用 `--remote-home` 明确指定远端数据目录绝对路径。不要把业务项目或安装目录当成数据目录。
+两端都需有支持同步协议 2 的导师源码及 Python 3.8+。协议 2 可区分同一任务的教学反馈和不同能力的学习证据。旧端会在比对时被拒绝，更新两端后重试，保留原有设备标识、版本计数和本机备份库。
+
+发起端使用系统 OpenSSH，沿用已验证主机的非交互登录。对端默认执行 `~/.agents/skills/personal-mentor/scripts/sync.py`，可用 `--remote-skill` 指定 Skill 目录绝对路径。两端各自使用 `PERSONAL_MENTOR_HOME` 或默认 `~/.personal-mentor`，可用 `--remote-home` 明确指定远端数据目录绝对路径。不要把业务项目或安装目录当成数据目录。
 
 ```sh
 S="$SKILL_DIR/scripts/sync.py"

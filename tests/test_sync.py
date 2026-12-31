@@ -195,6 +195,62 @@ exec /bin/sh -c "$last"
             finally:
                 db.close()
 
+    def test_first_sync_empty_snapshot_retains_received_erasure(self):
+        self.patch(self.a, 0, facts={"secret": fact("erase")})
+        self.patch(self.a, 1, remove=["secret"])
+        self.apply()
+        snapshot = next(s for s in self.cli(self.b, "data.py", "history")["snapshots"]
+                        if s["reason"] == "before-sync")
+        restore = ("restore", str(snapshot["id"]))
+        token = self.cli(self.b, "data.py", *restore)["token"]
+        self.cli(self.b, "data.py", *restore, "--apply", token)
+        revision = self.profile(self.b)["revision"]
+        replay = json.dumps(dict(revision=revision, facts={"other": fact("erase")}))
+        self.assertIn("forgotten", self.cli(self.b, "learner_profile.py", "apply", payload=replay, ok=False))
+
+    def test_forgetting_result_and_feedback_have_separate_scopes(self):
+        note = dict(kind="feedback", topic="网络", text="演示更好", event="feedback:task",
+                    teaching=dict(method="演示", experience="positive", efficiency="unknown", result="obs"))
+        self.patch(self.a, 0, facts={"obs": fact("task"), "note": note})
+        self.apply()
+        self.patch(self.a, 1, remove=["obs"])
+        result = self.apply()
+        self.assertNotIn("fact/note", result["remote"]["delete"])
+        for root in (self.a, self.b):
+            facts = self.profile(root)["facts"]
+            self.assertEqual(set(facts), {"note"})
+            self.assertNotIn("teaching", facts["note"])
+            self.cli(root, "data.py", "check", "--history")
+
+    def test_old_index_is_reused_while_protocol_1_is_refused(self):
+        import hashlib
+        self.write(self.a, "NOTES.md", "existing")
+        self.apply()
+        db = sqlite3.connect(self.a / "backups/history.sqlite3")
+        try:
+            row = json.loads(db.execute("SELECT body FROM sync_state").fetchone()[0])
+            self.assertEqual(row["version"], 1)
+            self.assertTrue(row["rows"][hashlib.sha256(b"NOTES.md").hexdigest()]["clock"])
+            self.write(self.b, "NOTES.md", "fresh")
+            self.apply()
+            new = json.loads(db.execute("SELECT body FROM sync_state").fetchone()[0])
+            self.assertEqual((new["node"], new["version"]), (row["node"], 1))
+        finally:
+            db.close()
+        self.ssh.write_text('#!/bin/sh\necho \'{"version":1}\'\n')
+        self.assertIn("Update both peers", self.sync(ok=False))
+
+    def test_erasure_does_not_spread_to_other_skills_on_same_task(self):
+        perf = dict(skill="ip", type="concept", action="explain", context="http", challenge="basic")
+        a = fact("task", performance=perf)
+        b = dict(fact("task", performance=dict(perf, skill="tcp")), text="独立解释 TCP")
+        self.patch(self.a, 0, facts={"ip": a, "tcp": b})
+        self.apply()
+        self.patch(self.a, 1, remove=["ip"])
+        self.apply()
+        for root in (self.a, self.b):
+            self.assertEqual(set(self.profile(root)["facts"]), {"tcp"})
+
     def test_withdraw_and_partial_erasure_override_stale_offline_copies(self):
         feedback = dict(kind="feedback", topic="网络", text="更清楚", event="feedback:a",
                         teaching=dict(method="图", experience="positive", efficiency="unknown"))
@@ -294,13 +350,13 @@ sync.main()
     def test_bad_protocol_unsafe_header_and_damaged_bytes(self):
         import hashlib
         self.write(self.a, "NOTES.md", "untouched")
-        self.ssh.write_text('#!/bin/sh\necho \'{"version":2}\'\n')
+        self.ssh.write_text('#!/bin/sh\necho \'{"version":999}\'\n')
         self.assertIn("Incompatible", self.sync(ok=False))
         name = "topics/../NOTES.md"
         node = "1" * 32
         key = hashlib.sha256(name.encode()).hexdigest()
         row = dict(name=name, sha="2"*64, refs={}, source=None, clock={node: 1}, erased=[])
-        header = dict(version=1, stamp="0"*64, rows={key: row}, order=[], removed=[], node=node)
+        header = dict(version=2, stamp="0"*64, rows={key: row}, order=[], removed=[], node=node)
 
         def send(payload):
             self.ssh.write_text("#!/bin/sh\nprintf '%s' " + shlex.quote(json.dumps(header) + "\n" + payload)
