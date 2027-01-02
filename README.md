@@ -99,7 +99,7 @@ fi
 $personal-mentor 带我读懂这个项目。先从入口文件开始，一次只问一个问题。
 ```
 
-导师只在手动调用后生效。当前对话里可以说「暂停」「恢复」或「退出」。退出或新开对话后，再输入 `$personal-mentor` 即可。重开同一对话时可按下方说明恢复模式和断点。
+导师只在手动调用后生效。当前对话里可以说「暂停」「恢复」或「退出」。退出或新开对话后，再输入 `$personal-mentor` 即可。长对话建议启用[逐轮提醒和自动恢复](#记忆和会话恢复)，同一窗口可以直接回答或说「继续」。
 
 ## 学习场景
 
@@ -115,6 +115,16 @@ $personal-mentor 带我读懂这个项目。先从入口文件开始，一次只
 | 接着上次学 | 继续上次的递归练习。换道题，看看我能不能独立写出终止条件。 |
 
 **控制提示量**　说「只提问，别给代码」或输入 `/socratic`，就能进入严格提问模式。卡住时，用 `/hint` 要一点提示、`/concept` 听原理，或用 `/pseudocode` 看伪代码。后面三个简写默认只影响当前问题。
+
+### 用科研材料学习
+
+> `$personal-mentor` 带我判断这篇论文的对照是否公平。先给一个提示，等我答完再评价我的分析。
+
+如果当前环境能找到 `research-mentor`，PersonalMentor 会按需查阅它的科研方法。单纯借用不会开启课题或读写课题记忆。没装也能用手头材料练习。
+
+> `$personal-mentor` `$research-mentor` 仅这次。帮我审一下这份实验方案，再根据我写的理由评估我能否独立设计对照。
+
+两者共同使用时，ResearchMentor 负责判断方案能检验什么，PersonalMentor 根据你实际做的部分给学习反馈。两者合并回复。明确调用 ResearchMentor 时，它默认会在明确的课题目录持续开启，例中的「仅这次」可避免开启。详见[科研协作规则](skills/personal-mentor/references/research-mentoring.md)。
 
 ## 学习记录
 
@@ -150,7 +160,7 @@ Windows 默认目录为 `%USERPROFILE%\.personal-mentor`。在 PowerShell 中可
 
 不同窗口共享学习资料，分别保存教学模式、阶段和任务指针。本线程保存的离线要求会保留到你明确解除，暂停或退出也不会自动解除。新对话仍需显式调用。下列两项按需启用，基础功能只使用 Python 标准库。
 
-- **自动恢复**。同一对话重开或压缩后，可由 Codex 的 SessionStart Hook 提醒导师恢复。先运行下方命令查看配置片段，合并到用户的 hooks.json 并在 Codex 中审阅和信任后才会生效。此命令只打印配置。未启用时可以在原对话手动调用导师接续。
+- **逐轮提醒和自动恢复**。UserPromptSubmit 在每次提交时运行一次本机检查，仅向当前已激活的导师线程提供简短提醒。SessionStart 在重开或压缩后提醒核对任务。两者都不保存消息、不打开对话转录、不联网。提醒无法保证模型每轮都遵循指导。未启用时可以在原对话手动调用导师接续。
 - **本地语义检索**。已有 fastText 文本词表时可在本机建立词表索引。默认使用关键词，缺少可用词向量时自动回退。索引不保存个人学习内容。
 
 在仓库根目录运行。使用其他安装位置时将脚本路径替换为长期保留的安装路径。
@@ -161,7 +171,11 @@ python3 -B skills/personal-mentor/scripts/session.py config
 
 Windows 在 PowerShell 中运行 `py -3 -B .\skills\personal-mentor\scripts\session.py config`。请在使用 Hook 的机器上生成配置，以便记录本机的解释器和脚本路径。
 
-详见[记忆与会话指南](skills/personal-mentor/references/memory.md)和[设计与限制](docs/memory.md)。
+1. 上述命令只打印配置。将其中两组处理器合并到用户的 `$CODEX_HOME/hooks.json`（默认 `~/.codex/hooks.json`）。保留其他处理器，旧版已有同一 SessionStart 时原位更新，避免在 config.toml 和 hooks.json 重复注册。
+2. 在 Codex CLI 中打开 `/hooks`，按[官方说明](https://developers.openai.com/codex/hooks/#review-and-trust-hooks)核对路径并信任这两项。改动处理器后可能需要重新审阅。也可以在此单独禁用。
+3. 在要学习的窗口调用一次 `$personal-mentor`。需要排查时，请导师在该窗口运行 `session.py show` 核实 active、阶段和单元。普通终端没有对应的线程标识。暂停或退出后普通提交不再收到教学提醒。
+
+详见[记忆与会话指南](skills/personal-mentor/references/memory.md)、[会话接续设计](docs/session-continuity.md)和[记忆设计与限制](docs/memory.md)。
 
 ## 跨设备同步
 

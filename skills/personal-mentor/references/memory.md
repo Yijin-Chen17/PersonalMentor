@@ -10,16 +10,31 @@
 S="$SKILL_DIR/scripts/session.py"
 python3 -B "$S" show
 python3 -B "$S" activate
-python3 -B "$S" update --mode socratic --stage practice --topic 网络 --checkpoint 超时重试
+python3 -B "$S" update --mode socratic --stage practice --topic 网络 --checkpoint 超时重试 --unit 3
+python3 -B "$S" update --stage await-answer
 ```
 
 | 时机 | 行为 |
 | --- | --- |
 | 用户手动唤醒 | 先用 show 查看本线程。inactive 或 exited 才 activate。paused 时保持暂停，用户明确要求恢复再 resume。已有 active 直接接续。 |
 | 模式持续变化 | 用 update --mode 保存 guided 默认引导、socratic 严格提问、direct 直接回答、lecture 讲授。一次性提示或直接回答不改变持续模式。持续离线用 update --network offline 保存，本线程暂停、退出或重新激活都保留离线限制，仅在用户解除时恢复 default。 |
-| 切换主题或学习阶段 | update 可单独传 --stage，取 start、diagnose、explain、practice、verify、review、project。--topic 传已有主题目录名，会解除旧任务关联。--checkpoint 传当前断点文件短名，不带 .md。离开这个任务时 --reset-task。 |
+| 切换主题或学习阶段 | update 可单独传 --stage。--unit 传已知课次或章节编号 1 到 9999，0 清除。--topic 传已有主题目录名，换主题时清除旧任务、阶段和单元。同一主题切换到无关任务先 --reset-task。--checkpoint 传断点文件短名，不带 .md。 |
 | 暂停、继续、退出 | 允许保存状态时，分别用 pause、resume、exit。暂停保留模式与指针，退出清除指针。暂停或退出后不再访问学习数据。用户禁止任何落盘时只在当前上下文遵守，不能保证重开后仍有该变化。 |
 | 同一对话重开、压缩或行为偏离 | 核对最新要求和隐私约束，在允许时 show。只对 active 恢复相应模式和阶段，再按需读当前任务。missing_reference 表示原资料已不在，不能猜测旧内容。检查当前目标、帮助程度和待验证点，无需每轮重读。 |
+
+### 记录下一轮要接的位置
+
+只在状态变化时执行 update，确保在停下来等待用户前已保存新阶段。缺少稳定课次时不设单元。需要接续的普通教学任务用已有主题断点简记当前动作、已给的关键帮助和下一步，不写原题、私有代码或对话。主题和断点名不会随 Hook 发出。临时状态不能覆盖当前用户明确的要求。
+
+| --stage | 收到下一条消息时 |
+| --- | --- |
+| start、diagnose | 接目标或日常卡点。用户已经提供的背景和尝试不重复问。 |
+| assessment | 教学前摸底优先于普通教学。包括等待测评回答期间，始终使用此阶段。不给提示、纠错或教学，不向长期记录写入作答及结果。 |
+| await-plan | 用户正在审阅教学计划。确认已展示的当前版本后才开始，要求修改就改后再等。恢复或丢失计划时不推定确认。 |
+| explain、practice、await-answer | 分别接讲解、带练或等待作答。先处理新作答，缺题面时核对断点，不能靠单元号虚构原题。 |
+| verify、review、project | 分别接验证、复习或项目。保留原有验收和本人贡献规则。 |
+
+普通消息附带的提醒只用于这一轮，不能引用更早的提醒覆盖新的暂停、退出或切换。用户只说“继续”时先看当前阶段，按需要用 show 返回的名称调用 task。不依赖主题猜测，不重复激活或让用户每次都重新说明目标。暂停、禁用历史或不可用时遵守上面的边界。
 
 命令只使用环境提供的 CODEX_THREAD_ID。Hook 以客户端事件的 session_id 为准，环境同时提供线程标识时必须一致。缺失、路径或标识无法核对时保持在本次上下文，不猜 ID，不借用其他窗口。新对话或分叉不沿用父对话的激活状态。会话文件只保存枚举和定位摘要，不含原文。目标、关键卡点和下一步按[数据保护](data-safety.md)更新到适合共享的主题断点。没有已存断点时，不承诺能找回临时练习的原题。临时指令和隐私要求不写入共享笔记。恢复提示不授予新的读写或联网权限。学习备份损坏时仍能暂停或退出，学习数据另按恢复流程处理。
 
@@ -51,4 +66,4 @@ python3 -B "$M" source fact/retry-1
 ## 两项可选增强
 
 - **本地语义检索。** 用户希望启用并提供可信本地 fastText 文本词向量时，运行 `python3 -B "$M" index /绝对路径/词表.vec`。同一命令可重建。首行是词数和维度，其余每行一个词及对应数值。[词表工具](../scripts/vectors.py)仅将外部词表存入 system/vocabulary.sqlite3。之后按需在 search 上加 --semantic。hybrid 表示结合词向量，fallback 表示已退回关键词。不要下载模型、上传资料或据语义相似度判断掌握程度。
-- **自动恢复。** 用户明确要配置时，运行 `python3 -B "$S" config` 生成供审阅的 Codex hooks.json 片段。经授权再合并到用户配置，保留其他 Hook，不重复注册。需客户端支持并信任此 Hook。只接受 SessionStart 的 resume 和 compact。生成时传入的自定义数据根会写入配置命令，确认与实际使用位置一致。未配置时依赖对话中仍可见的指令，必要时手动调用后用 show 恢复。禁止仅为启用导师而改全局配置。
+- **逐轮提醒与恢复。** 用户明确要配置时，运行 `python3 -B "$S" config` 生成供审阅的 Codex hooks.json 片段。经授权再合并到用户配置，保留其他 Hook，不重复注册。客户端需支持并信任相应定义。UserPromptSubmit 只提醒当前已激活线程，SessionStart 只处理 resume 和 compact。生成配置时传入的自定义数据根会写入命令。未接入时依赖对话中仍可见的指令，必要时手动调用后用 show 恢复。禁止仅为启用导师而改全局配置。

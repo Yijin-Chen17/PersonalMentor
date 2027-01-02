@@ -30,7 +30,7 @@
 | 日常开发 | `python3 -B -m evals test` | 运行 tests/ 下的全量回归，包括评估工具本身。跳过、失败或未发现测试均不算通过。 |
 | 存储、复习或同步修改 | `python3 -B -m evals simulate` | 60 个月的日历回放、旧档连续迁移、版本冲突、三台设备六次配对，以及遗忘后恢复历史。 |
 | 上下文或检索修改 | `python3 -B -m evals bench --records 1000 --repeats 3` | 每项单独预热一次，再重复测量真实命令，含进程启动和本地读取。检查分页、召回、稳定性及响应上限。 |
-| 教学规则修改 | `python3 -B -m evals prepare` | 在新建的临时目录生成九个彼此独立的题面和工作区，按下节执行。 |
+| 教学规则修改 | `python3 -B -m evals prepare` | 在新建的临时目录为每个场景生成独立的题面和工作区，按下节执行。 |
 | 合并检查 | `python3 -B -m evals full` | 运行自动层。没有真实评审时整体状态为 pending，可通过退出码检查自动层。 |
 | 严格验收 | `python3 -B -m evals full --run "$RUN" --require-behavior` | 还要核对每份真实回复、状态和评审。建议保存 JSON 报告。 |
 
